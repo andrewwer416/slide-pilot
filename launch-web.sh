@@ -13,21 +13,14 @@ case "${1:-start}" in
     *) echo "Usage: sh launch-web.sh [start|stop|logs]" >&2; exit 2 ;;
 esac
 mkdir -p data decks
-# Resolve the bind mount owner inside the container, including rootless UID mappings.
-if [ -z "${SLIDE_RUN_AS:-}" ]; then
-    SLIDE_RUN_AS=$(compose_ui run --rm --no-deps --pull never -T --entrypoint python slides -c '
-from pathlib import Path
-data = Path("data")
-st = data.stat()
-for child in (data/"openwebui", data/"index.json"):
-    try:
-        st = child.stat()
-        break
-    except (FileNotFoundError, PermissionError):
-        continue
-print(f"{st.st_uid}:{st.st_gid}")')
-    export SLIDE_RUN_AS
+# Check the address from the Docker host before replacing the running services.
+owner=$(compose_ui run --rm --no-deps --pull never -T --entrypoint python slides openwebui_backend.py preflight)
+# Some Compose runtimes report success even if the one-off container failed.
+if ! printf '%s\n' "$owner" | grep -Eq '^[0-9]+:[0-9]+$'; then
+    echo "Startup check failed. The existing services were left in place." >&2
+    exit 1
 fi
+export SLIDE_RUN_AS="${SLIDE_RUN_AS:-$owner}"
 archive=slide-pilot-openwebui-amd64.tar.gz
 if [ -f "$archive" ] && ! docker image inspect ghcr.io/open-webui/open-webui:v0.13.4-slim >/dev/null 2>&1; then
     docker load -i "$archive"
@@ -38,5 +31,5 @@ if ! compose_ui up -d --no-build --force-recreate --wait --wait-timeout 600; the
     exit 1
 fi
 compose_ui logs --tail=10 slides | grep -E "Published |Nemotron unavailable" || true
-compose_ui exec -T slides sh -c 'echo "Open http://127.0.0.1:${SLIDE_UI_PORT}/ on this machine."'
+compose_ui exec -T openwebui sh -c 'echo "Open ${WEBUI_URL}/"'
 echo 'Select slide-pilot and send "List decks" to see the active slides and search mode.'

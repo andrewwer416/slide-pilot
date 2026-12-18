@@ -20,6 +20,7 @@ import api
 import documents
 import engine
 import models
+import openwebui_backend
 import reports
 import slides
 
@@ -55,6 +56,40 @@ class Fake(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(json.dumps(response).encode())
+
+
+class WebUIListener(unittest.TestCase):
+    def test_listener_and_redirect(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(openwebui_backend.ui_url(), "http://127.0.0.1:3030")
+        with (
+            patch.dict(os.environ, SLIDE_UI_HOST="192.0.2.14", SLIDE_UI_PORT="4030"),
+            patch("socket.socket") as sock,
+            patch("sys.stderr", io.StringIO()),
+        ):
+            self.assertEqual(openwebui_backend.ui_url(), "http://192.0.2.14:4030")
+            openwebui_backend.check_ui_host()
+            sock.return_value.__enter__.return_value.bind.assert_called_once_with(
+                ("192.0.2.14", 0)
+            )
+
+    def test_invalid_listener(self):
+        for host in ("0.0.0.0", "wrong", "192.0.2.1/24", "224.0.0.1"):
+            with (
+                self.subTest(host=host),
+                patch.dict(os.environ, SLIDE_UI_HOST=host),
+                self.assertRaisesRegex(SystemExit, "SLIDE_UI_HOST"),
+            ):
+                openwebui_backend.check_ui_host()
+        with (
+            patch.dict(os.environ, SLIDE_UI_HOST="192.0.2.10"),
+            patch("socket.socket") as sock,
+        ):
+            sock.return_value.__enter__.return_value.bind.side_effect = OSError(
+                "no such address"
+            )
+            with self.assertRaisesRegex(SystemExit, "Cannot bind"):
+                openwebui_backend.check_ui_host()
 
 
 class Pilot(unittest.TestCase):

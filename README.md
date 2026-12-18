@@ -22,7 +22,21 @@ Place trusted `.pptx` or `.pdf` files directly in `decks/` and rerun `sh launch-
 
 The launcher uses the existing `localhost/slide-pilot:latest` image without rebuilding it. Set `SLIDE_PILOT_IMAGE` in `.env` for a different local tag. It pulls the official `ghcr.io/open-webui/open-webui:v0.13.4-slim` image on first use if needed. For an offline install, place a Docker archive of that tag named `slide-pilot-openwebui-amd64.tar.gz` beside the launcher before starting, or set `OPENWEBUI_IMAGE` to your local mirror tag.
 
-Use `sh launch-web.sh logs` for diagnostics and `sh launch-web.sh stop` to stop both services. Accounts and chats persist in a Docker volume. Both services bind to host loopback. To change ports, set `SLIDE_UI_PORT` (3030) and `SLIDE_API_PORT` (8789) in `.env`. From a different computer, forward the UI port with `ssh -L 3030:127.0.0.1:3030 user@docker-host` and open the same URL locally. Everyone who can use the model shares access to all indexed slides.
+Use `sh launch-web.sh logs` for diagnostics and `sh launch-web.sh stop` to stop both services. Accounts and chats persist in a Docker volume. Everyone who can use the model shares access to all indexed slides.
+
+### Open WebUI from a different computer
+
+By default the UI listens on `127.0.0.1:3030`. For an encrypted connection, keep that default, run `ssh -N -L 3030:127.0.0.1:3030 user@docker-host` on your browser computer and open [http://127.0.0.1:3030](http://127.0.0.1:3030) while SSH is running.
+
+For direct IPv4 access on a trusted network, create your admin account first. Run `ip -br -4 addr show up` on the Docker host. Choose the LAN address reachable from the browser, omitting the `/prefix`. Replace the example address below with that address.
+
+```bash
+SLIDE_UI_HOST=192.168.1.50 sh launch-web.sh
+```
+
+Open the URL printed by the launcher, for example `http://192.168.1.50:3030/`. To keep the setting across restarts, put `SLIDE_UI_HOST=192.168.1.50` in `.env` with your address. The UI listens on that one address. The Slide Pilot API stays on loopback. The default ports are configurable with `SLIDE_UI_PORT` (3030) and `SLIDE_API_PORT` (8789).
+
+Direct access uses plain HTTP. Keep it off the public internet and limit incoming TCP 3030 to trusted clients. For troubleshooting, run `curl --noproxy '*' http://192.168.1.50:3030/health` on the server with your address. If it returns `{"status":true}` locally but times out from the browser computer, check routing and firewall rules between the machines or use the SSH option with the default listener.
 
 ## Linux quick start
 

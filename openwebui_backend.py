@@ -2,8 +2,47 @@
 
 import json
 import os
+import socket
 import sys
+from ipaddress import IPv4Address
 from pathlib import Path
+
+
+def ui_url():
+    return f"http://{os.getenv('SLIDE_UI_HOST', '127.0.0.1')}:{os.getenv('SLIDE_UI_PORT', '3030')}"
+
+
+def check_ui_host():
+    host = os.getenv("SLIDE_UI_HOST", "127.0.0.1")
+    try:
+        ip = IPv4Address(host)
+        if ip.is_unspecified or ip.is_multicast or host == "255.255.255.255":
+            raise ValueError
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((host, 0))
+    except (ValueError, OSError):
+        sys.exit(
+            f"Cannot bind SLIDE_UI_HOST={host!r}. Choose a single IPv4 address "
+            "from 'ip -br -4 addr show up' on the Docker host, without the /prefix."
+        )
+    if not ip.is_loopback:
+        print(
+            f"Open WebUI will listen on {ui_url()} over plain HTTP. Use only on a trusted network.",
+            file=sys.stderr,
+        )
+
+
+def data_owner():
+    # Resolve bind mount ownership inside the container, including rootless UID mappings.
+    data = Path("data")
+    st = data.stat()
+    for child in (data / "openwebui", data / "index.json"):
+        try:
+            st = child.stat()
+            break
+        except (FileNotFoundError, PermissionError):
+            continue
+    return f"{st.st_uid}:{st.st_gid}"
 
 
 def source_for(root):
@@ -55,12 +94,16 @@ def launch(port):
                 flush=True,
             )
             documents.build(source, lexical=True)
-    target = "http://127.0.0.1:" + os.getenv("SLIDE_UI_PORT", "3030")
+    target = ui_url()
     print(f"Open WebUI: {target}", flush=True)
     uvicorn.run(create_app(target), host="127.0.0.1", port=port, access_log=False)
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["preflight"]:
+        check_ui_host()
+        print(data_owner())
+        sys.exit(0)
     port = int(os.getenv("SLIDE_API_PORT", "8789"))
     if sys.argv[1:] == ["health"]:
         from urllib.request import Request, urlopen
