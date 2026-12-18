@@ -1,7 +1,7 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 1.3.0
+version: 1.4.0
 """
 
 import asyncio
@@ -92,8 +92,12 @@ def matching_connections(chosen, targets, question):
     # Surface only relevant evidence when a closer look still cannot resolve it.
     lines = []
     for i in sorted(targets):
-        for score, path in diagram_paths(chosen[i - 1], question)[:3]:
-            if score:
+        for rank, (score, path) in enumerate(
+            diagram_paths(chosen[i - 1], question)[:30]
+        ):
+            # Keep the measured set together when a question covers many
+            # elements. One uncertain landing must not hide the rest.
+            if score and (rank < 3 or "landing" in path):
                 lines.append(f"- [S{i}] " + connection_line(path))
     if not lines:
         return ""
@@ -365,7 +369,12 @@ class Pipe:
         if status != "answered" or unclear:
             if status == "invalid_citations" and unclear:
                 text = "I couldn't verify the visual detail from these slides."
-            paths = matching_connections(chosen, reviewed, question)
+            measured = {
+                i
+                for i, row in enumerate(chosen, 1)
+                if row.get("diagram", {}).get("landings")
+            }
+            paths = matching_connections(chosen, reviewed or measured, question)
             if paths:
                 text += "\n\n" + paths
             return notice + "\n\n".join([text, "Slides inspected", *sources])

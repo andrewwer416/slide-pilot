@@ -17,7 +17,7 @@ Tested on Open WebUI v0.13.4-slim using simulated upstream model responses. Othe
 
 Ask the question normally. The Open WebUI Pipe uses focused crops and up to 12 connector records per slide on the first read. With **AUTO_ZOOM** enabled (the default), the model can request a closer look. The Pipe also recognizes common readability complaints such as “thin connector lines are not clearly readable.” This signal can miss uncertainty or trigger a retry unnecessarily. It cannot detect a confidently wrong answer.
 
-When visual detail is unclear the Pipe makes **at most one additional vision call**. It reuses the same slides and citation numbers, supplies overlapping views and expands the connector list to up to 30 paths per reviewed slide. The second call contains at most four images. It does not repeat embedding search. The response says which sources received enlarged views. When the result is still inconclusive, the Pipe shows the inspected slides and up to three matching paths per reviewed slide if available. Check geometry candidates against the original.
+When visual detail is unclear the Pipe makes **at most one additional vision call**. It reuses the same slides and citation numbers, supplies overlapping views and expands the connector list to up to 30 records per reviewed slide. The second call contains at most four images. It does not repeat embedding search. The response says which sources received enlarged views. When the result is still inconclusive, the Pipe shows the inspected slides, relevant paths among the top three records and matching bar positions among the top 30. Check geometry candidates against the original.
 
 A missing fact or disagreement alone does not request a closer look. Disable **AUTO_ZOOM** in the Function's Valves to cap normal questions at one vision call. The explicit commands below remain available for troubleshooting.
 
@@ -33,7 +33,7 @@ Test with the following prompts, substituting the exact filename, slide number a
 
 | Prompt | What it checks |
 |---|---|
-| `Show connections in routing.pptx slide 2 for Saffron` | Lists up to 30 labeled paths from the package, prioritizing named labels. Slide Pilot calls neither model. |
+| `Show connections in routing.pptx slide 2 for Saffron` | Lists up to 30 paths and bar positions from the package, prioritizing named labels. Slide Pilot calls neither model. |
 | `In routing.pptx slide 2, where does Saffron route a label mismatch?` | Bypasses search, sends the overview and a focused detail where possible, and includes up to 12 connector records for the vision model. |
 | `Zoom: In routing.pptx slide 2, where does Saffron route a label mismatch?` | Sends an overview and two overlapping crops of one slide, even if no labels matched. This uses three images in one vision call. |
 | `Keywords: At Canyon depot, where does Saffron route a label mismatch?` | Skips the query embedding for this turn. Repeat without the prefix to compare the slides selected by hybrid search. |
@@ -45,6 +45,16 @@ Test with the following prompts, substituting the exact filename, slide number a
 An **Attached** record uses [PowerPoint start](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.startconnection) and [end](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.endconnection) references to two labeled objects. A **Geometry candidate** is a hypothesis. The packager checks for nearby endpoints and traces unambiguous chains of straight pieces, including pieces drawn in reverse. It can recognize separate, aligned triangular tips. The extractor keeps interior crossings separate and leaves ambiguous joins unresolved. Without an identifiable arrowhead the line has no known direction. A connection alone does not establish what the relationship means.
 
 Use the original PPTX for editable shapes. Flattened pictures, PDFs, freeforms, wide gaps, unlabeled endpoints and some group layouts may provide only visual evidence. The report is partial. Confirm candidate paths against the original diagram, especially when there are overlapping lines. If Inkling abstains, the response includes the filenames and slide numbers it inspected.
+
+### Match elements to segments of a bar
+
+Ask normally, for example `In handoffs.pptx slide 1, which segment of the bar does each component connect to?` The Pipe automatically supplies bar positions to the vision model when available. Slide Pilot computes them during packaging without additional model calls. Extraction totals stay out of the vision prompt.
+
+- For a long horizontal or vertical rectangle, Slide Pilot looks for straight dividers across the bar or separate labels overlaid on it. It traces pieces of a line to the edge, even without an arrowhead or an explicit binding.
+- **Bar position** gives the endpoint as a percentage of the bar's length from the left or top. Detected dividers define the numbered intervals, which can have different widths. A line at a divider stays unassigned. With labels alone, the report marks alignment and leaves the interval unknown.
+- Use `Show connections in handoffs.pptx slide 1` to see measurements directly. The packaging log also gives totals across the package when native lines are present. If the report shows no bar positions, check whether the bar and lines are editable shapes. Very short bars, wide gaps, branches, rotated shapes, labels embedded in one text box and incomplete dividers can prevent or distort matches.
+
+**Optional check.** [handoffs.pptx](tests/handoffs.pptx) is an editable synthetic test slide. It stays out of your package unless you copy it into `decks/` before packaging. It has 15 connector pieces and four dividers. Expect five bar positions. Alder reaches Build at 30%, Birch reaches Design at 7%, Dahlia reaches Release at 92.5% and Elm reaches Review at 71.5%. Cedar ends at the 40% divider between Build and Test and should remain unassigned.
 
 ## Keep the slides private
 

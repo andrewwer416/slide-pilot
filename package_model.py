@@ -60,9 +60,14 @@ def snapshot(root):
 
 
 def export(root, target, name, identifier):
-    payload = json.dumps(
-        snapshot(root), separators=(",", ":"), allow_nan=False
-    ).encode()
+    library = snapshot(root)
+    diagrams = [s["diagram"] for s in library["slides"] if "diagram" in s]
+    if diagrams:
+        bars = sum(d.get("bars", 0) for d in diagrams)
+        positions = sum(len(d.get("landings", [])) for d in diagrams)
+        print(f"PowerPoint geometry · Bars {bars} · Bar positions {positions}")
+    payload = json.dumps(library, separators=(",", ":"), allow_nan=False).encode()
+    del library
     data = base64.b64encode(zlib.compress(payload, 6)).decode()
     template = (HERE / "pipe.py").read_text()
     # Inline the shared, reviewed Python source. Deck contents only enter a base64 literal.

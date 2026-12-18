@@ -4,6 +4,7 @@
 !*.py
 !tests/
 !tests/*.py
+!tests/handoffs.pptx
 !examples/
 !examples/*.pptx
 !docker/

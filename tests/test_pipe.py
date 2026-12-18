@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
+import connectors
 import documents
 import package_model
 import pipe
@@ -158,9 +159,15 @@ class StandalonePipe(unittest.TestCase):
         )
 
     def ask_with_responses(
-        self, replies, question="Where does Juniper lead?", *, auto=True, two=False
+        self,
+        replies,
+        question="Where does Juniper lead?",
+        *,
+        auto=True,
+        two=False,
+        diagram=None,
     ):
-        self.row["diagram"] = {
+        self.row["diagram"] = diagram or {
             "segments": 15,
             "skipped": 0,
             "paths": [
@@ -195,6 +202,27 @@ class StandalonePipe(unittest.TestCase):
             response = asyncio.run(model.pipe(body, self.user))
         inputs = [c.args[-1] for c in vision.await_args_list]
         return response, inputs, query.await_count
+
+    def test_bar_measurements_survive_inconclusive_model(self):
+        ((_, root, dims),) = connectors.slides("tests/handoffs.pptx")
+        native = " ".join(t.text or "" for t in root.findall(".//{*}t"))
+        diagram = connectors.trace(root, dims, native)
+        unclear = "UNSUPPORTED. The teal connector lines are not resolvable into labeled paths."
+        answer, inputs, embeds = self.ask_with_responses(
+            [unclear, unclear],
+            "Which segment of the bar for each element on slide 3?",
+            diagram=diagram,
+        )
+        self.assertEqual((len(inputs), embeds), (2, 0))
+        for parts in inputs:
+            self.assertIn('"element": "Alder"', str(parts))
+            self.assertIn('"label": "Build"', str(parts))
+            self.assertNotIn("unresolved line segments", str(parts))
+        self.assertEqual(answer.count("Bar position"), 5)
+        self.assertIn(
+            "`Cedar` · 40% from left (top edge) · on or near a divider", answer
+        )
+        self.assertIn("segment 4 of 5 (60–85%) · `Review`", answer)
 
     def test_readability_fallback(self):
         text = "The thin connector lines are not clearly readable enough to correctly match elements of the diagram."

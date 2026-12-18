@@ -43,6 +43,159 @@ MIDDLE = segment(4, 500, 150, 0, 300, flip='flipV="1"')
 END = segment(5, 500, 450, 200, 0, arrow='<a:tailEnd type="triangle"/>')
 SPLIT = BOXES + MIDDLE + START + END
 
+BAR = shape(20, 100, 800, 2000, 100)
+LABELS = (
+    shape(21, 180, 815, 150, 70, "Early")
+    + shape(22, 750, 815, 220, 70, "Middle")
+    + shape(23, 1580, 815, 150, 70, "Late")
+)
+DIVIDERS = segment(24, 500, 800, 0, 100) + segment(25, 1300, 800, 0, 100)
+TEXT = "Alpha Beta Gamma Early Middle Late"
+TEAL = '<a:solidFill><a:srgbClr val="008080"/></a:solidFill>'
+ROUTE = (
+    shape(1, 100, 100, 200, 100, "Alpha")
+    + segment(2, 200, 200, 0, 200, arrow=TEAL)
+    + segment(3, 200, 400, 600, 0, flip='flipH="1"', arrow=TEAL)
+    + segment(4, 800, 400, 0, 393, arrow=TEAL)
+)
+
+
+class BarTests(unittest.TestCase):
+    def test_handoffs_presentation(self):
+        ((_, root, dims),) = connectors.slides("tests/handoffs.pptx")
+        native = " ".join(t.text or "" for t in root.findall(".//{*}t"))
+        data = connectors.trace(root, dims, native)
+        self.assertEqual(
+            (data["segments"], data["dividers"], data["skipped"]), (15, 4, 0)
+        )
+        ends = {p["landing"]["element"]: p["landing"] for p in data["landings"]}
+        self.assertEqual(
+            {name: d.get("label") for name, d in ends.items()},
+            {
+                "Alder": "Build",
+                "Birch": "Design",
+                "Cedar": None,
+                "Dahlia": "Release",
+                "Elm": "Review",
+            },
+        )
+        self.assertIn("divider", ends["Cedar"]["note"])
+
+    def test_unequal_intervals_and_interior_crossings(self):
+        # These are separate strokes drawn in different orders and orientations.
+        beta = shape(5, 200, 1000, 200, 100, "Beta") + segment(6, 300, 900, 0, 100)
+        cross = segment(7, 450, 300, 0, 200)
+        data = trace(BAR + DIVIDERS + LABELS + beta + ROUTE + cross, TEXT)
+        self.assertEqual((data["bars"], data["dividers"], data["skipped"]), (1, 2, 1))
+        self.assertEqual(data["paths"], [])
+        row = dict(diagram=data, boxes=[], deck="Diagram.pptx", slide=3, revision="abc")
+        (_, a), (_, b) = slide_core.diagram_paths(row, "Which bar segment for Alpha?")
+        self.assertEqual(a["parts"], 3)
+        self.assertEqual(
+            a["landing"],
+            dict(
+                element="Alpha",
+                label="Middle",
+                position_pct=35,
+                edge="top",
+                interval=2,
+                interval_count=3,
+                interval_pct=[20, 60],
+                stroke_rgb="008080",
+                **{"from": "left"},
+            ),
+        )
+        self.assertEqual(b["landing"]["element"], "Beta")
+        self.assertEqual(b["landing"]["label"], "Early")
+        self.assertEqual(b["landing"]["edge"], "bottom")
+        self.assertEqual(a["box"], [100, 100, 1300, 900])
+        report = slide_core.diagram_report(row, "Alpha")
+        self.assertIn("Bar position · `Alpha` · 35% from left", report)
+        self.assertIn("segment 2 of 3 (20–60%) · `Middle`", report)
+        with Image.new("RGB", (2400, 1350), "white") as im:
+            views = slide_core.prepare_views(im, row, "Alpha")
+            self.assertIn("connector detail", views[1][0])
+        for review in [(), (1,)]:
+            parts = slide_core.question_parts("Alpha", [views], [row], reviewing=review)
+            self.assertIn('"element": "Alpha"', parts[-2]["text"])
+            self.assertIn('"label": "Middle"', parts[-2]["text"])
+            self.assertNotIn("unresolved", str(parts))
+
+    def test_divider_and_overlaid_labels_are_distinct(self):
+        for x in (500, 502):
+            data = trace(
+                BAR
+                + DIVIDERS
+                + LABELS
+                + shape(1, 400, 100, 200, 100, "Alpha")
+                + segment(2, x, 200, 0, 600),
+                TEXT,
+            )
+            (record,) = data["landings"]
+            d = record["landing"]
+            self.assertIn("divider", d["note"])
+            self.assertNotIn("label", d)
+            self.assertNotIn("interval", d)
+            self.assertEqual(d["element"], "Alpha")
+        for extra, note in [
+            ("", "alignment only"),
+            (shape(30, 760, 820, 120, 50, "Gamma"), "multiple"),
+        ]:
+            (record,) = trace(BAR + LABELS + ROUTE + extra, TEXT)["landings"]
+            d = record["landing"]
+            self.assertIn(note, d["note"])
+            self.assertNotIn("interval", d)
+            self.assertEqual(d.get("label"), None if extra else "Middle")
+
+    def test_vertical_bar_and_attached_endpoint(self):
+        content = (
+            shape(10, 1200, 100, 80, 1000, kind="roundRect")
+            + shape(11, 1200, 299, 80, 2)
+            + shape(12, 1700, 450, 200, 100, "Gamma")
+            + segment(15, 1280, 500, 420, 0, refs='<a:stCxn id="10" idx="0"/>')
+        )
+        (path,) = trace(content, TEXT)["landings"]
+        d = path["landing"]
+        self.assertEqual(
+            (d["from"], d["edge"], d["position_pct"]), ("top", "right", 40)
+        )
+        self.assertEqual((d["interval"], d["element"]), (2, "Gamma"))
+        self.assertNotIn("label", d)
+
+    def test_no_fabricated_match(self):
+        for line in (
+            segment(1, 190, 795, 500, 0),
+            segment(1, 800, 500, 0, 278),
+            segment(1, 800, 790, 0, 100),
+            segment(1, 800, 500, 0, 300, hidden=1),
+        ):
+            data = trace(BAR + DIVIDERS + LABELS + line, TEXT)
+            self.assertFalse(data["landings"])
+        for extra in (segment(5, 200, 400, 0, 200), BAR.replace('id="20"', 'id="30"')):
+            data = trace(BAR + DIVIDERS + ROUTE + extra, TEXT)
+            self.assertFalse(data["landings"])
+        (record,) = trace(BAR + DIVIDERS + ROUTE + LABELS, native="Early Late")[
+            "landings"
+        ]
+        self.assertNotIn("label", record["landing"])
+        self.assertNotIn("element", record["landing"])
+        self.assertIn("other_end_pct_xy", record["landing"])
+        mixed = ROUTE.replace("008080", "EE5555", 1)
+        self.assertFalse(trace(BAR + DIVIDERS + mixed, TEXT)["landings"])
+
+    def test_no_diagnostics_in_vision_prompt(self):
+        row = dict(diagram=dict(segments=19, skipped=19, paths=[]), slide=3)
+        parts = slide_core.question_parts("Which segment?", [[]], [row], reviewing={1})
+        self.assertNotIn("Showing 0", str(parts))
+        self.assertNotIn("unresolved", str(parts))
+        self.assertNotIn("19", str(parts))
+        self.assertEqual(
+            slide_core.detail_targets(
+                "The teal connector lines are not resolvable into labeled paths.", 1
+            ),
+            {1},
+        )
+
 
 class ConnectorTests(unittest.TestCase):
     def test_split_reversed_and_crossing(self):
@@ -163,3 +316,4 @@ class ConnectorTests(unittest.TestCase):
         self.assertEqual(first["direction"], "forward")
         self.assertIn("Dock D", json.dumps(data))
         self.assertEqual(data["skipped"], 2)
+        self.assertFalse(data.get("bars"))  # The title banner has no terminal.
