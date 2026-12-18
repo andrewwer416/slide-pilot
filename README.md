@@ -8,6 +8,31 @@ This is a single-user test harness for **trusted decks**. It includes a command 
 
 Unzip and enter the project folder. Use Docker Engine or Podman. The portable x86-64 bundle includes a Linux image. The smaller source archive builds the image over the network. The launcher loads or builds it once and prefers an existing local image tagged `localhost/slide-pilot:latest`. Set `ENGINE=podman` to select Podman explicitly.
 
+### RHEL 9 base image and private RPM repositories
+
+Set both variables in your shell. Use a local tag for your approved RHEL 9 image if you want to keep the registry name out of commands or build logs. Supply a readable, nonempty repo file outside the checkout. The launcher builds the image from source even if a prebuilt archive is present when you run the explicit build command.
+
+```bash
+export SLIDE_PILOT_BASE_IMAGE=localhost/my-approved-base:9
+export SLIDE_PILOT_REDHAT_REPO=/absolute/path/to/redhat.repo
+# If pip needs a private index or CA, export the pip variables below before building.
+sh pilot.sh build --no-cache
+sh pilot.sh index examples --lexical
+sh pilot.sh check --lexical
+```
+
+With Podman, add `--pull-never` after `--no-cache` to require a locally loaded base image. With Docker Compose v2, create `.env` from `.env.example` if absent and use the same exports. Add only the overrides you need.
+
+```bash
+docker compose -f compose.yaml -f compose.rhel.yaml build --no-cache pilot
+# With both the private pip configuration and its CA
+docker compose -f compose.yaml -f compose.rhel.yaml -f compose.pip.yaml -f compose.ca.yaml build --no-cache pilot
+```
+
+The build mounts the supplied file at `/etc/yum.repos.d/redhat.repo` during system package installation. DNF or microDNF uses only that file's enabled repositories, with plugins disabled to prevent subscription services from regenerating the file. The override does not persist in the running image. A missing repository or failed install stops the build. Rebuild with `--no-cache` when the repo file changes.
+
+The base needs a shell, standard utilities, DNF or microDNF, and the trust material referenced by your repo file. The enabled repositories must supply Python 3.11 and pip, LibreOffice Impress, Tesseract with English data, Liberation Sans and DejaVu Sans plus dependencies. Check [the RPM names](docker/system.sh) against your BaseOS and AppStream mirrors. The public UBI subset may lack packages. An RPM repository CA or client key must already be accessible to the base image at the configured path. The later pip secrets apply only to Python package installation. Leave both RHEL variables unset to keep the default Debian build.
+
 ### Optional private pip index or CA bundle
 
 If pip needs a custom certificate authority, export the absolute path of your PEM trust bundle **in the shell** before building. Keep the files outside the checkout. For a private index such as Artifactory, optionally export the path of its pip.conf too. Either setting works independently.

@@ -21,3 +21,6 @@ pip.ini
 *.key
 *.p12
 *.pfx
+
+# Package repository definitions can contain credentials
+*.repo

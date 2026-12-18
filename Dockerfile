@@ -1,6 +1,13 @@
-FROM python:3.11-slim
+ARG SLIDE_PILOT_BASE_IMAGE=python:3.11-slim
+FROM ${SLIDE_PILOT_BASE_IMAGE}
+USER 0
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
-RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && apt-get update && apt-get install -y --no-install-recommends libreoffice-impress tesseract-ocr tesseract-ocr-eng fonts-liberation fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
+COPY docker/system.sh /tmp/slide-system.sh
+ARG REQUIRE_REDHAT_REPO=0
+RUN --mount=type=secret,id=redhat_repo,target=/etc/yum.repos.d/redhat.repo sh /tmp/slide-system.sh
+# RHEL 9's default system interpreter can be Python 3.9.
+RUN python3.11 -m venv /opt/slide-pilot
+ENV PATH="/opt/slide-pilot/bin:${PATH}"
 WORKDIR /pilot
 COPY requirements.txt ./
 COPY docker/install.py /tmp/install.py

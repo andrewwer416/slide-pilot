@@ -11,7 +11,18 @@ mkdir -p data decks
 engine="${ENGINE:-docker}"
 if ! command -v "$engine" >/dev/null 2>&1; then engine=podman; fi
 image=localhost/slide-pilot:latest
+rhel="${SLIDE_PILOT_BASE_IMAGE:-}${SLIDE_PILOT_REDHAT_REPO:-}"
 build_pilot() {
+    if [ -n "$rhel" ]; then
+        : "${SLIDE_PILOT_BASE_IMAGE:?Set SLIDE_PILOT_BASE_IMAGE to your RHEL 9 image}"
+        : "${SLIDE_PILOT_REDHAT_REPO:?Set SLIDE_PILOT_REDHAT_REPO to the absolute path of redhat.repo}"
+        if [ ! -f "$SLIDE_PILOT_REDHAT_REPO" ] || [ ! -r "$SLIDE_PILOT_REDHAT_REPO" ] || [ ! -s "$SLIDE_PILOT_REDHAT_REPO" ]; then
+            echo "Missing, empty or unreadable redhat.repo" >&2
+            exit 1
+        fi
+        set -- "$@" --build-arg "SLIDE_PILOT_BASE_IMAGE=$SLIDE_PILOT_BASE_IMAGE" \
+            --secret "id=redhat_repo,src=$SLIDE_PILOT_REDHAT_REPO" --build-arg REQUIRE_REDHAT_REPO=1
+    fi
     if [ -n "${SLIDE_PILOT_PIP_CA:-}" ]; then
         set -- "$@" --secret "id=pip_ca,src=$SLIDE_PILOT_PIP_CA" --build-arg REQUIRE_PIP_CA=1
     fi
@@ -27,7 +38,7 @@ if [ "${1:-}" = build ]; then
     exit 0
 fi
 if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
-    if [ -f slide-pilot-amd64.tar.gz ] && [ -z "${SLIDE_PILOT_PIP_CA:-}${SLIDE_PILOT_PIP_CONFIG:-}" ]; then
+    if [ -f slide-pilot-amd64.tar.gz ] && [ -z "${rhel}${SLIDE_PILOT_PIP_CA:-}${SLIDE_PILOT_PIP_CONFIG:-}" ]; then
         "$engine" load -i slide-pilot-amd64.tar.gz
     else
         build_pilot
