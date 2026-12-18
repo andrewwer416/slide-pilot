@@ -35,9 +35,19 @@ sh launch-web.sh check
 sh launch-web.sh
 ```
 
-Use the HTTPS hostname on the gateway certificate. Set `EMBED_BASE` and `CHAT_BASE` to the OpenAI-compatible API bases, including any gateway prefix and `/v1` where applicable. Complete endpoint URLs ending in `/embeddings` or `/chat/completions` also work. Set `EMBED_MODEL` and `CHAT_MODEL` to the served IDs. Enter raw bearer tokens in `EMBED_KEY` and `CHAT_KEY`. If one token authorizes both endpoints, put it in both fields. `PILOT_KEY` is a separate secret for the local connection between Open WebUI and Slide Pilot.
+Use the HTTPS hostname on the gateway certificate. Set `EMBED_BASE` and `CHAT_BASE` to the OpenAI-compatible API bases, including any gateway prefix and `/v1` where applicable. Complete endpoint URLs ending in `/embeddings` or `/chat/completions` also work. Set `EMBED_MODEL` and `CHAT_MODEL` to the served IDs. Enter raw bearer tokens in `EMBED_KEY` and `CHAT_KEY`. If one token authorizes both endpoints on the same gateway, set `EMBED_USE_CHAT_KEY=1` to use `CHAT_KEY` for both. `PILOT_KEY` is a separate secret for the local connection between Open WebUI and Slide Pilot.
 
 The check makes two real requests from a temporary Slide Pilot container using a short test string and a generated blue square. It does not read decks, change the index, or print keys, URLs or response bodies. Expect **EMBED OK** and **CHAT OK**. This verifies the request formats and responses. Test visual accuracy separately with a known slide. On TLS failures check the issuer, intermediate chain, certificate hostname and read permissions. HTTP 401 or 403 points to credentials or access, 404 to the API prefix or model, and 400 or 422 to model or input compatibility. The client verifies certificates and hostnames, and it refuses redirects. Rerun the launcher after changing credentials or trust.
+
+### When chat works and embeddings return 401
+
+Run `sh launch-web.sh check`. It compares the effective API prefixes and Bearer tokens inside the container, without printing either secret. The normal configuration uses one gateway base ending in `/v1` for both models. The client sends text to [the embedding route](https://docs.nvidia.com/nim/nemo-retriever/embedding/latest/use-the-api-openai.html) at `/v1/embeddings` and image questions to `/v1/chat/completions`. The earlier log label `POST /embeddings` showed only the suffix appended to the base.
+
+- If the tokens differ or the embedding key is missing and both calls should use the same key, set `EMBED_USE_CHAT_KEY=1` in `.env`. This overrides `EMBED_KEY` and refuses to forward `CHAT_KEY` across schemes, hosts or ports. Leave it at 0 for separate credentials.
+- If the tokens match and only embeddings return 401, confirm the embedding route, token permissions and exact served model ID with the gateway owner. A 401 alone cannot identify the correct path.
+- If the gateway publishes a custom route, set `EMBED_URL` to the complete approved URL. This overrides `EMBED_BASE` and sends the embedding request to that URL without adding a suffix. The gateway must accept the embedding request and return a vector in `data[0].embedding`. A normal chat reply cannot be used as an embedding.
+
+Run `sh launch-web.sh check` again after edits. Once both pass, run `sh launch-web.sh` to rebuild the hybrid index for files in `decks/`.
 
 ### Open WebUI network isolation
 

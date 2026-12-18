@@ -124,6 +124,8 @@ class Pilot(unittest.TestCase):
             EMBED_BASE=base,
             CHAT_BASE=base,
             EMBED_KEY="emb",
+            EMBED_USE_CHAT_KEY="0",
+            EMBED_URL="",
             CHAT_KEY="chat",
             PILOT_KEY="test",
             EMBED_STYLE="prefix",
@@ -195,6 +197,103 @@ class Pilot(unittest.TestCase):
                 models.embed("zero")
         with self.assertRaises(ValueError):
             models.cosine([1], [2, 3])
+
+    def test_shared_gateway(self):
+        base = "https://private.example.test/team/v1"
+        with (
+            patch.dict(
+                os.environ,
+                EMBED_BASE=base,
+                CHAT_BASE=base + "/chat/completions",
+                EMBED_USE_CHAT_KEY="1",
+                CHAT_KEY="Bearer private-token",
+            ),
+            patch.object(
+                httpx,
+                "post",
+                side_effect=[
+                    httpx.Response(200, json={"data": [{"embedding": [1, 2]}]}),
+                    httpx.Response(
+                        200, json={"choices": [{"message": {"content": "blue"}}]}
+                    ),
+                ],
+            ) as post,
+            redirect_stdout(io.StringIO()) as log,
+        ):
+            self.assertTrue(models.check_endpoints())
+            self.assertEqual(
+                [str(call.args[0]) for call in post.call_args_list],
+                [base + "/embeddings", base + "/chat/completions"],
+            )
+            for call in post.call_args_list:
+                self.assertEqual(
+                    call.kwargs["headers"], {"Authorization": "Bearer private-token"}
+                )
+            self.assertIn("tokens: match", log.getvalue())
+            self.assertIn("same origin and API prefix", log.getvalue())
+            self.assertNotIn("private", log.getvalue())
+
+    def test_share_refuses_other_origin(self):
+        for other in (
+            "https://other.test/v1",
+            "http://gateway.test/v1",
+            "https://gateway.test:9443/v1",
+        ):
+            with (
+                self.subTest(url=other),
+                patch.dict(
+                    os.environ,
+                    CHAT_BASE="https://gateway.test/v1",
+                    EMBED_URL=other,
+                    EMBED_USE_CHAT_KEY="1",
+                ),
+                patch.object(httpx, "post") as post,
+            ):
+                with self.assertRaisesRegex(models.ModelError, "another origin"):
+                    models.embed("example")
+                post.assert_not_called()
+
+    def test_custom_vector_url(self):
+        alias = "https://private.test/deployment/invoke/?api-version=1"
+        original = models.settings()
+        with (
+            patch.dict(os.environ, EMBED_URL=alias),
+            patch.object(
+                httpx,
+                "post",
+                return_value=httpx.Response(
+                    200, json={"data": [{"embedding": [1, 0]}]}
+                ),
+            ) as post,
+        ):
+            self.assertNotEqual(original, models.settings())
+            self.assertEqual(models.embed("example"), [1, 0])
+            self.assertEqual(str(post.call_args.args[0]), alias)
+            self.assertEqual(
+                post.call_args.kwargs["headers"], {"Authorization": "Bearer emb"}
+            )
+            self.assertIn("input", post.call_args.kwargs["json"])
+
+    def test_embedding_auth_challenge(self):
+        with patch.object(
+            httpx,
+            "post",
+            return_value=httpx.Response(
+                401,
+                headers={
+                    "WWW-Authenticate": 'Bearer realm="private", error="invalid_token", error_description="secret"'
+                },
+                text="secret",
+            ),
+        ) as post:
+            with self.assertRaisesRegex(models.ModelError, "invalid_token") as err:
+                models.embed("example")
+            self.assertNotIn("secret", str(err.exception))
+            self.assertNotIn("private", str(err.exception))
+            with patch.dict(os.environ, EMBED_KEY=""):
+                with self.assertRaisesRegex(models.ModelError, "No Bearer token"):
+                    models.embed("example")
+                self.assertEqual(post.call_args.kwargs["headers"], {})
 
     def test_gateway_errors_are_sanitized(self):
         sentinel = "do-not-log-this"

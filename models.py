@@ -6,6 +6,8 @@ import io
 import json
 import math
 import os
+import re
+import secrets
 import socket
 import ssl
 import struct
@@ -40,12 +42,15 @@ def settings():
         raise ValueError(
             "IMAGE_EMBED=1 requires EMBED_STYLE=nim and a compatible NIM server"
         )
+    exact = os.getenv("EMBED_URL", "").strip()
     return {
         "model": required("EMBED_MODEL"),
         "style": style,
         "images": images == "1",
         "tag": os.getenv("INDEX_TAG", "v1"),
-        "base_id": digest(required("EMBED_BASE").rstrip("/")),
+        "base_id": digest(
+            ["exact", exact] if exact else required("EMBED_BASE").rstrip("/")
+        ),
     }
 
 
@@ -53,12 +58,19 @@ class ModelError(RuntimeError):
     """Only locally generated, credential-free messages may cross the API boundary."""
 
 
+def endpoint_field(role):
+    if role == "EMBED" and os.getenv("EMBED_URL", "").strip():
+        return "EMBED_URL"
+    return role + "_BASE"
+
+
 def endpoint(role, route):
-    base = required(role + "_BASE").strip()
+    field = endpoint_field(role)
+    base = required(field).strip()
     try:
         url = httpx.URL(base)
     except httpx.InvalidURL:
-        raise ModelError(f"{role} invalid {role}_BASE URL.") from None
+        raise ModelError(f"{role} invalid {field} URL.") from None
     if (
         url.scheme not in ("https", "http")
         or not url.host
@@ -66,9 +78,15 @@ def endpoint(role, route):
         or url.fragment
     ):
         raise ModelError(
-            f"{role} set {role}_BASE to an HTTP(S) URL without credentials or fragments."
+            f"{role} set {field} to an HTTP(S) URL without credentials or fragments."
         )
+    if field == "EMBED_URL":
+        return url
     path = url.path.rstrip("/")
+    if role == "EMBED" and path.endswith("/chat/completions"):
+        raise ModelError(
+            "EMBED_BASE ends in /chat/completions. Use the shared API base or set EMBED_URL to the exact vector endpoint."
+        )
     if not path.endswith(route):
         path += route
     return url.copy_with(path=path)
@@ -113,23 +131,60 @@ def connection_hint(exc):
     return f"Connection failed ({type(exc).__name__}). Check the gateway and network."
 
 
+def origin(url):
+    return url.scheme, url.host, url.port
+
+
+def credentials(role, url):
+    field = role + "_KEY"
+    share = os.getenv("EMBED_USE_CHAT_KEY", "0")
+    if role == "EMBED" and share != "0":
+        if share != "1":
+            raise ModelError("EMBED_USE_CHAT_KEY must be 0 or 1.")
+        try:
+            chat_url = endpoint("CHAT", "/chat/completions")
+        except (ModelError, ValueError):
+            raise ModelError("EMBED key sharing requires a valid CHAT_BASE.") from None
+        if origin(url) != origin(chat_url):
+            raise ModelError(
+                "EMBED refused to send CHAT_KEY to another origin. Use EMBED_KEY with EMBED_USE_CHAT_KEY=0."
+            )
+        field = "CHAT_KEY"
+    key = os.getenv(field, "").strip()
+    if not key and field == "CHAT_KEY" and role == "EMBED":
+        raise ModelError("EMBED key sharing requires CHAT_KEY.")
+    if key.lower().startswith("bearer "):
+        key = key[7:].strip()
+    if not key.isascii() or any(c.isspace() or not c.isprintable() for c in key):
+        raise ModelError(
+            f"{role} invalid {field}. Use the raw bearer token on one line."
+        )
+    return field, key
+
+
+def route_label(role, route):
+    return "exact EMBED_URL" if endpoint_field(role) == "EMBED_URL" else route
+
+
+def auth_hint(role, field, key, response):
+    # Only allowlisted challenge codes are safe to pass to the CLI and chat.
+    if not key:
+        return f"No Bearer token was sent. Set {field}."
+    challenge = response.headers.get("www-authenticate", "")
+    if re.search(r'\berror\s*=\s*"?invalid_token\b', challenge, re.I):
+        return f"The gateway reports invalid_token. Check {field}, expiry and token audience."
+    if re.search(r'\berror\s*=\s*"?insufficient_scope\b', challenge, re.I):
+        return f"The gateway reports insufficient_scope. Check {field} access to the route and model."
+    return (
+        f"Bearer token sent. Check {field}, expiry and route access for {role}_MODEL."
+    )
+
+
 def post(role, route, **payload):
     url = endpoint(role, route)
     model = required(role + "_MODEL").strip()
-    headers = {}
-    key = os.getenv(role + "_KEY", "").strip()
-    if key:
-        if key.lower().startswith("bearer "):
-            key = key[7:].strip()
-        if (
-            not key
-            or not key.isascii()
-            or any(c.isspace() or not c.isprintable() for c in key)
-        ):
-            raise ModelError(
-                f"{role} invalid {role}_KEY. Use the raw bearer token on one line."
-            )
-        headers["Authorization"] = "Bearer " + key
+    field, key = credentials(role, url)
+    headers = {"Authorization": "Bearer " + key} if key else {}
     try:
         r = httpx.post(
             url,
@@ -143,23 +198,26 @@ def post(role, route, **payload):
     except httpx.HTTPError as exc:
         raise ModelError(f"{role} {connection_hint(exc)}") from None
     if not r.is_success:
+        source = endpoint_field(role)
         hint = {
-            401: f"Check {role}_KEY and token expiry.",
-            403: f"Check {role}_KEY permissions for {role}_MODEL.",
-            404: f"Check {role}_BASE including the API prefix (often /v1) and {role}_MODEL.",
-            405: f"Check {role}_BASE and the POST route.",
+            404: f"Check {source} including the API prefix (often /v1) and {role}_MODEL.",
+            405: f"Check {source} and the POST route.",
             413: "Input exceeds the gateway payload limit.",
             429: "Gateway rate limit or quota reached.",
         }.get(r.status_code, "Check gateway and model service logs.")
+        if r.status_code in {401, 403}:
+            hint = auth_hint(role, field, key, r)
         if r.is_redirect:
-            hint = f"Redirect refused. Use the final API URL for {role}_BASE."
+            hint = f"Redirect refused. Use the final API URL for {source}."
         if r.status_code in {400, 422}:
             hint = f"Check {role}_MODEL and " + (
                 "EMBED_STYLE."
                 if role == "EMBED"
                 else "image support and request limits."
             )
-        raise ModelError(f"{role} POST {route} returned HTTP {r.status_code}. {hint}")
+        raise ModelError(
+            f"{role} POST {route_label(role, route)} returned HTTP {r.status_code}. {hint}"
+        )
     try:
         data = r.json()
     except ValueError:
@@ -201,7 +259,9 @@ def embed(text, role="passage", image=False):
         or not isinstance(rows[0], dict)
         or "embedding" not in rows[0]
     ):
-        raise ValueError("Expected one vector from /embeddings")
+        raise ModelError(
+            "EMBED expected one vector in data[0].embedding. Check the gateway response format."
+        )
     v = rows[0]["embedding"]
     try:
         if isinstance(v, str):
@@ -260,6 +320,30 @@ def words(text):
     return {"type": "text", "text": text}
 
 
+def compare_gateway():
+    """Show only comparisons, never private URLs, identifiers, tokens or hashes."""
+    try:
+        embed_url = endpoint("EMBED", "/embeddings")
+        chat_url = endpoint("CHAT", "/chat/completions")
+        _, embed_key = credentials("EMBED", embed_url)
+        _, chat_key = credentials("CHAT", chat_url)
+    except (ModelError, ValueError):
+        return  # Independent checks below report the configuration error.
+    if origin(embed_url) != origin(chat_url):
+        gateway = "different origins"
+    elif embed_url.path.endswith("/embeddings") and embed_url.path.removesuffix(
+        "/embeddings"
+    ) == chat_url.path.removesuffix("/chat/completions"):
+        gateway = "same origin and API prefix"
+    else:
+        gateway = "same origin, different or custom paths"
+    if embed_key and chat_key:
+        tokens = "match" if secrets.compare_digest(embed_key, chat_key) else "differ"
+    else:
+        tokens = "one or both missing"
+    print(f"Gateway comparison: {gateway}. Effective Bearer tokens: {tokens}.")
+
+
 def check_endpoints():
     """Probe the same routes as indexing and vision chat without using any documents."""
     print(
@@ -270,11 +354,21 @@ def check_endpoints():
             else " (no certs/model-ca.pem)"
         )
     )
+    compare_gateway()
     ok = True
-    for role in ("EMBED", "CHAT"):
-        auth = "Bearer configured" if os.getenv(role + "_KEY", "").strip() else "no key"
-        print(f"{role} ({auth})", flush=True)
+    for role, route in (("EMBED", "/embeddings"), ("CHAT", "/chat/completions")):
         try:
+            url = endpoint(role, route)
+            field, key = credentials(role, url)
+            auth = "Bearer from " + field if key else "no key"
+            label = route_label(role, route)
+            if label == route:
+                label = (
+                    ".../v1" + route
+                    if url.path.endswith("/v1" + route)
+                    else "..." + route
+                )
+            print(f"{role} POST {label} ({auth})", flush=True)
             if role == "EMBED":
                 v = embed("Slide Pilot connection test")
                 print(f"EMBED OK ({len(v)} dimensions)")
