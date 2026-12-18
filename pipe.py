@@ -1,7 +1,7 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 1.1.0
+version: 1.2.0
 """
 
 import asyncio
@@ -16,6 +16,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from slide_core import (
+    diagram_report,
     embedding_payload,
     embedding_vector,
     inventory,
@@ -53,7 +54,7 @@ def last_question(body):
     return ""
 
 
-def select_views(snapshot, question, deck, pins, query, count):
+def select_views(snapshot, question, deck, pins, query, count, mode="detail"):
     rows = [r for r in snapshot["slides"] if not deck or r["deck"] == deck]
     if pins:
         by_number = {row["slide"]: row for row in rows}
@@ -66,7 +67,7 @@ def select_views(snapshot, question, deck, pins, query, count):
     for row in chosen:
         raw = base64.b64decode(snapshot["images"][row["image"]], validate=True)
         with Image.open(io.BytesIO(raw)) as im:
-            views.append(prepare_views(im, row, question))
+            views.append(prepare_views(im, row, question, mode))
     return chosen, views
 
 
@@ -207,12 +208,35 @@ class Pipe:
             return "Import the packaged Slide Pilot Function with its slide library."
         snapshot = await asyncio.to_thread(library)
         rows = snapshot["slides"]
-        hybrid = bool(snapshot["style"] and self.valves.EMBED_MODEL.strip())
+        command, sep, rest = question.partition(":")
+        command = command.strip().casefold() if sep else ""
+        if command in {"keywords", "zoom"}:
+            question = rest.strip()
+            if not question:
+                return "Include a slide question after the prefix."
+        hybrid = (
+            bool(snapshot["style"] and self.valves.EMBED_MODEL.strip())
+            and command != "keywords"
+        )
         immediate, deck, pins = parse_question(question, rows, hybrid)
         if immediate:
             if hybrid and any("image_vector" in row for row in rows):
                 immediate += "\n\nSlide image vectors included. Ask without slide numbers to test live search."
             return immediate
+        report = question.casefold().startswith("show connections")
+        if report or command == "zoom":
+            if not pins or len(pins) != 1:
+                return (
+                    "Include a single slide number and the exact deck filename.\n\n"
+                    + inventory(rows, hybrid)
+                )
+            if report:
+                row = next(
+                    r
+                    for r in rows
+                    if r["slide"] == pins[0] and (not deck or r["deck"] == deck)
+                )
+                return diagram_report(row, question)
         model = self.valves.VISION_MODEL.strip()
         if not model or model == body.get("model"):
             return "Set VISION_MODEL in the Function valves to an existing vision model ID."
@@ -221,7 +245,10 @@ class Pipe:
         user = await Users.get_user_by_id(__user__["id"])
         if not user:
             return "Access denied."
-        query, notice = None, ""
+        query, notice = (
+            None,
+            "Keyword search only.\n\n" if command == "keywords" and not pins else "",
+        )
         if hybrid and not pins:
             try:
                 query = await query_embedding(
@@ -242,7 +269,14 @@ class Pipe:
                 query = None
                 notice = "Embedding search unavailable. Used keywords.\n\n"
         chosen, views = await asyncio.to_thread(
-            select_views, snapshot, question, deck, pins, query, self.valves.TOP_SLIDES
+            select_views,
+            snapshot,
+            question,
+            deck,
+            pins,
+            query,
+            self.valves.TOP_SLIDES,
+            "zoom" if command == "zoom" else "detail",
         )
         if not chosen:
             return (
@@ -260,10 +294,19 @@ class Pipe:
                 + "Slide reading failed. Check VISION_MODEL, your model access and image support in Open WebUI."
             )
         status, text = validate_answer(answer, views)
-        if status != "answered":
-            return notice + text
         sources = [
             f"[S{i}] {r['deck']} · slide {r['slide']} · revision {r['revision'][:10]}"
             for i, r in enumerate(chosen, 1)
         ]
+        if status != "answered":
+            hint = "Slides inspected"
+            if command != "zoom":
+                hint += (
+                    ". To inspect both halves of one slide, try `Zoom: In "
+                    + chosen[0]["deck"]
+                    + " slide "
+                    + str(chosen[0]["slide"])
+                    + ", ...`"
+                )
+            return notice + "\n\n".join([text, hint, *sources])
         return notice + "\n\n".join([text, *sources])

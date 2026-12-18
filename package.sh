@@ -31,7 +31,7 @@ fi
 case "$("$engine" --version)" in
     *podman*) set -- --userns=keep-id "$@" ;;
 esac
-for script in package_model.py pipe.py slide_core.py documents.py models.py; do
+for script in package_model.py pipe.py slide_core.py connectors.py documents.py models.py; do
     set -- -v "$PWD/$script:/pilot/$script:ro,z" "$@"
 done
 "$engine" run --rm --pull=never --entrypoint python --user "$(id -u):$(id -g)" "$@"

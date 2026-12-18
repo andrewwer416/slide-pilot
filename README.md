@@ -13,6 +13,33 @@ Slide Pilot appears in your existing Open WebUI model picker as a [Pipe Function
 
 Tested on Open WebUI v0.13.4-slim using simulated upstream model responses. Other releases may change the UI or internal Python APIs. In that version the browser console sometimes reported `f.set is not a function` after a successful import. Reloading showed the saved Function.
 
+## Read diagrams with thin or multi-piece arrows
+
+To update an existing installation, copy the updated packaging files, including `connectors.py`, into the project. Keep your Dockerfile, `pilot.sh`, `.env`, `decks/` and `data/`. Rerun the same packaging command with the **same ID**. For example, if your original ID was `slide_pilot_vision`, run the following.
+
+```sh
+sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"
+```
+
+The packager reads the original PPTX objects again and reuses cached renders and embeddings when the deck, settings and package ID are unchanged. A missing cache or changed input can require fresh provider calls. In **Admin Panel → Functions**, disable the existing Function, replace its code with the contents of `data/packages/slide_pilot_vision.py`, save, check Valves and private access, then enable it. Use your own ID for the filename.
+
+Test with the following prompts, substituting the exact filename, slide number and labels from your presentation.
+
+| Prompt | What it checks |
+|---|---|
+| `Show connections in routing.pptx slide 2 for Saffron` | Lists up to 30 labeled paths from the package, prioritizing named labels. Slide Pilot calls neither model. |
+| `In routing.pptx slide 2, where does Saffron route a label mismatch?` | Bypasses search, sends the overview and a focused detail where possible, and includes up to 12 connector records for the vision model. |
+| `Zoom: In routing.pptx slide 2, where does Saffron route a label mismatch?` | Sends an overview and two overlapping crops of one slide, even if no labels matched. This uses three images in one vision call. |
+| `Keywords: At Canyon depot, where does Saffron route a label mismatch?` | Skips the query embedding for this turn. Repeat without the prefix to compare the slides selected by hybrid search. |
+
+[See the actual close-up supplied to the vision model in a three-segment test](docs/connector-detail.png). This test uses a modified synthetic diagram with the same labels as the demo.
+
+**How to interpret the report**
+
+An **Attached** record uses [PowerPoint start](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.startconnection) and [end](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.endconnection) references to two labeled objects. A **Geometry candidate** is a hypothesis. The packager checks for nearby endpoints and traces unambiguous chains of straight pieces, including pieces drawn in reverse. It can recognize separate, aligned triangular tips. The extractor keeps interior crossings separate and leaves ambiguous joins unresolved. Without an identifiable arrowhead the line has no known direction. A connection alone does not establish what the relationship means.
+
+Use the original PPTX for editable shapes. Flattened pictures, PDFs, freeforms, wide gaps, unlabeled endpoints and some group layouts may provide only visual evidence. The report is partial. Confirm candidate paths against the original diagram, especially when there are overlapping lines. If Inkling abstains, the response includes the filenames and slide numbers it inspected.
+
 ## Keep the slides private
 
 - **Both controls matter.** Open WebUI manages visibility and access to the model. The Pipe checks the signed-in account supplied by Open WebUI on every call, including `List decks`. An empty allowlist denies everyone, including admins using chat. No wildcard, group name or display name is accepted by the Pipe. If sharing with a group, list each approved member in the Valve too. Update both controls when membership changes.

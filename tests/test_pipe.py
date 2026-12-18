@@ -113,6 +113,37 @@ class StandalonePipe(unittest.TestCase):
         self.assertTrue(images[0][0][1].startswith("data:image/png;base64,"))
         self.assertEqual(len(images[0]), 2)
 
+    def test_packaged_connections_without_inference(self):
+        self.row["diagram"] = {
+            "segments": 3,
+            "skipped": 0,
+            "paths": [
+                {
+                    "ends": ["Juniper", "Archive"],
+                    "parts": 3,
+                    "box": [10, 10, 80, 80],
+                    "attached": False,
+                    "direction": "forward",
+                }
+            ],
+        }
+        module = self.build(True)
+        model = module.Pipe()
+        model.valves.EMBED_MODEL = "registered"
+        prompt = {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "Show connections in Quarterly.pptx slide 3",
+                }
+            ]
+        }
+        self.assertIn("Access denied", asyncio.run(model.pipe(prompt, self.user)))
+        model.valves.ALLOWED_USERS = "002"
+        text = asyncio.run(model.pipe(prompt, self.user))
+        self.assertIn("Geometry candidate · 3 segments", text)
+        self.assertIn("`Juniper` → `Archive`", text)
+
     def test_hybrid_data_and_selection(self):
         module = self.build(True)
         snapshot = module.library()
