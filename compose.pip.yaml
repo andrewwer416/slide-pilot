@@ -1,0 +1,11 @@
+services:
+  pilot:
+    build:
+      args:
+        REQUIRE_PIP_CONFIG: "1"
+      secrets:
+        - pip_config
+
+secrets:
+  pip_config:
+    file: "${SLIDE_PILOT_PIP_CONFIG:?Set SLIDE_PILOT_PIP_CONFIG to the absolute path of pip.conf}"

@@ -1,0 +1,11 @@
+services:
+  pilot:
+    build:
+      args:
+        REQUIRE_PIP_CA: "1"
+      secrets:
+        - pip_ca
+
+secrets:
+  pip_ca:
+    file: "${SLIDE_PILOT_PIP_CA:?Set SLIDE_PILOT_PIP_CA to the absolute path of the PEM CA bundle}"

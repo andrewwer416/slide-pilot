@@ -6,3 +6,13 @@
 !tests/*.py
 !examples/
 !examples/*.pptx
+!docker/
+!docker/install.py
+**/pip.conf
+**/pip.ini
+**/*.pem
+**/*.crt
+**/*.cer
+**/*.key
+**/*.p12
+**/*.pfx

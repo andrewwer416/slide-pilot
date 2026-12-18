@@ -11,3 +11,13 @@ decks/
 !.env.example
 image.sha256
 *.zip
+
+# Local package server trust and credentials
+pip.conf
+pip.ini
+*.pem
+*.crt
+*.cer
+*.key
+*.p12
+*.pfx

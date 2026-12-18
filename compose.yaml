@@ -1,7 +1,8 @@
 services:
   pilot:
     image: localhost/slide-pilot:latest
-    build: .
+    build:
+      context: .
     pull_policy: never
     env_file: .env
     volumes:

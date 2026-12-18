@@ -8,6 +8,33 @@ This is a single-user test harness for **trusted decks**. It includes a command 
 
 Unzip and enter the project folder. Use Docker Engine or Podman. The portable x86-64 bundle includes a Linux image. The smaller source archive builds the image over the network. The launcher loads or builds it once and prefers an existing local image tagged `localhost/slide-pilot:latest`. Set `ENGINE=podman` to select Podman explicitly.
 
+### Optional private pip index or CA bundle
+
+If pip needs a custom certificate authority, export the absolute path of your PEM trust bundle **in the shell** before building. Keep the files outside the checkout. For a private index such as Artifactory, optionally export the path of its pip.conf too. Either setting works independently.
+
+```bash
+export SLIDE_PILOT_PIP_CA=/srv/private/package-ca.pem
+# Optional for a private index
+# export SLIDE_PILOT_PIP_CONFIG=/srv/private/pip.conf
+sh pilot.sh build --no-cache
+```
+
+The explicit build command bypasses prebuilt images. Ordinary launcher commands reuse an existing image. If none exists, supplying a build secret selects a source build over the bundled archive.
+
+With Docker Compose v2 and BuildKit, create `.env` from `.env.example` if needed. Use the same exports and choose the matching overrides.
+
+```bash
+# CA bundle only
+docker compose -f compose.yaml -f compose.ca.yaml build --no-cache pilot
+
+# Both files
+docker compose -f compose.yaml -f compose.pip.yaml -f compose.ca.yaml build --no-cache pilot
+```
+
+For pip.conf alone use only the `compose.pip.yaml` override. Normal run commands need no overrides. Rebuild with `--no-cache` after changing a secret because [Docker caches builds independently of secret contents](https://docs.docker.com/build/cache/invalidation/#build-secrets).
+
+The builder mounts [secrets](https://docs.docker.com/build/building/secrets/) only during pip installation, sets [PIP_CERT](https://pip.pypa.io/en/stable/topics/https-certificates/) and PIP_CONFIG_FILE for that process, and suppresses private pip output. Supply a bundle that covers every package host, including public roots if needed. Keep certificate contents and credentials out of build arguments and .env. The CA setting applies only to pip. Docker registry pulls, Debian package downloads and model endpoints have separate trust settings.
+
 ### 1. Check rendering with no model calls
 
 ```bash
