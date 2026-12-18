@@ -4,6 +4,7 @@ __pycache__/
 .ruff_cache/
 data/
 decks/
+certs/
 *.tar.gz
 
 # Local overrides and portable build outputs

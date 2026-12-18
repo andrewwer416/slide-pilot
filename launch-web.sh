@@ -9,10 +9,11 @@ compose_ui() {
 case "${1:-start}" in
     stop) compose_ui down; exit ;;
     logs) compose_ui logs --tail=80; exit ;;
-    start) ;;
-    *) echo "Usage: sh launch-web.sh [start|stop|logs]" >&2; exit 2 ;;
+    privacy) compose_ui exec -T openwebui python /webui_link.py privacy; exit ;;
+    start|check) ;;
+    *) echo "Usage: sh launch-web.sh [start|check|privacy|stop|logs]" >&2; exit 2 ;;
 esac
-mkdir -p data decks
+mkdir -p data decks certs
 # Check the address from the Docker host before replacing the running services.
 owner=$(compose_ui run --rm --no-deps --pull never -T --entrypoint python slides openwebui_backend.py preflight)
 # Some Compose runtimes report success even if the one-off container failed.
@@ -21,6 +22,17 @@ if ! printf '%s\n' "$owner" | grep -Eq '^[0-9]+:[0-9]+$'; then
     exit 1
 fi
 export SLIDE_RUN_AS="${SLIDE_RUN_AS:-$owner}"
+if [ "${1:-start}" = check ]; then
+    # Also check the result marker for runtimes that discard the container exit status.
+    output=$(compose_ui run --rm --no-deps --pull never -T --entrypoint python slides models.py) || {
+        printf '%s\n' "$output"
+        exit 1
+    }
+    printf '%s\n' "$output"
+    printf '%s\n' "$output" | grep -q '^EMBED OK '
+    printf '%s\n' "$output" | grep -q '^CHAT OK '
+    exit 0
+fi
 archive=slide-pilot-openwebui-amd64.tar.gz
 if [ -f "$archive" ] && ! docker image inspect ghcr.io/open-webui/open-webui:v0.13.4-slim >/dev/null 2>&1; then
     docker load -i "$archive"
@@ -30,6 +42,7 @@ if ! compose_ui up -d --no-build --force-recreate --wait --wait-timeout 600; the
     compose_ui logs --tail=20
     exit 1
 fi
+compose_ui exec -T openwebui python /webui_link.py privacy
 compose_ui logs --tail=10 slides | grep -E "Published |Nemotron unavailable" || true
 compose_ui exec -T openwebui sh -c 'echo "Open ${WEBUI_URL}/"'
 echo 'Select slide-pilot and send "List decks" to see the active slides and search mode.'

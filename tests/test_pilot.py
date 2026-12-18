@@ -5,14 +5,18 @@ import io
 import json
 import os
 import shutil
+import ssl
+import subprocess
 import tempfile
 import threading
 import unittest
+from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
+import httpx
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -45,7 +49,11 @@ class Fake(BaseHTTPRequestHandler):
                 if part["type"] == "image_url":
                     url = part["image_url"]["url"]
                     Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))).verify()
-            answer = "Archive [S1]" if "number 2" in parts[1]["text"] else "Quartz [S1]"
+            answer = (
+                "Archive [S1]"
+                if "number 2" in parts[1].get("text", "")
+                else "Quartz [S1]"
+            )
             if "[S2]" in str(parts):
                 answer = "Fixture [S1] and [S2]"
             response = {"choices": [{"message": {"content": answer}}]}
@@ -187,6 +195,95 @@ class Pilot(unittest.TestCase):
                 models.embed("zero")
         with self.assertRaises(ValueError):
             models.cosine([1], [2, 3])
+
+    def test_gateway_errors_are_sanitized(self):
+        sentinel = "do-not-log-this"
+        for status in (302, 400, 401, 403, 404, 429, 503):
+            with (
+                self.subTest(status=status),
+                patch.object(
+                    httpx, "post", return_value=httpx.Response(status, text=sentinel)
+                ) as post,
+                patch.dict(os.environ, CHAT_KEY=sentinel, EMBED_KEY=sentinel),
+                redirect_stdout(io.StringIO()) as log,
+            ):
+                self.assertFalse(models.check_endpoints())
+                self.assertEqual(post.call_count, 2)
+                self.assertIn(f"HTTP {status}", log.getvalue())
+                self.assertNotIn(sentinel, log.getvalue())
+                self.assertFalse(post.call_args.kwargs["follow_redirects"])
+
+    @unittest.skipUnless(
+        shutil.which("openssl"), "generates disposable TLS certificate"
+    )
+    def test_gateway_ca_and_bearer(self):
+        cert = self.root / "test.pem"
+        key = self.root / "test.key"
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=localhost",
+                "-addext",
+                "subjectAltName=DNS:localhost",
+                "-out",
+                str(cert),
+                "-keyout",
+                str(key),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+        srv.calls = []
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(models.tls_context.cache_clear)
+        models.tls_context.cache_clear()
+        url = f"https://localhost:{srv.server_port}/v1"
+        with patch.dict(
+            os.environ,
+            EMBED_BASE=url + "/embeddings/",
+            CHAT_BASE=url + "/chat/completions",
+            CHAT_KEY="Bearer chat",
+        ):
+            with (
+                patch.object(models, "MODEL_CA", self.root / "absent"),
+                redirect_stdout(io.StringIO()) as log,
+            ):
+                self.assertFalse(models.check_endpoints())
+                self.assertEqual(
+                    log.getvalue().count("TLS certificate verification failed"), 2
+                )
+                self.assertFalse(srv.calls)
+            models.tls_context.cache_clear()
+            with (
+                patch.object(models, "MODEL_CA", cert),
+                redirect_stdout(io.StringIO()) as log,
+            ):
+                self.assertTrue(models.check_endpoints(), log.getvalue())
+                self.assertEqual(len(srv.calls), 2)
+                self.assertIn("CHAT OK", log.getvalue())
+                self.assertIn("EMBED OK", log.getvalue())
+                with (
+                    patch.dict(
+                        os.environ, CHAT_BASE=url.replace("localhost", "127.0.0.1")
+                    ),
+                    self.assertRaisesRegex(models.ModelError, "hostname mismatch"),
+                ):
+                    models.chat([])
+            self.assertEqual(len(srv.calls), 2)
 
     def test_browser(self):
         client = TestClient(api.create_app())

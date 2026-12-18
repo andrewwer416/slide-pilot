@@ -6,9 +6,13 @@ import io
 import json
 import math
 import os
+import socket
+import ssl
 import struct
+from functools import lru_cache
 from pathlib import Path
 
+import certifi
 import httpx
 from dotenv import load_dotenv
 from PIL import Image
@@ -45,29 +49,128 @@ def settings():
     }
 
 
+class ModelError(RuntimeError):
+    """Only locally generated, credential-free messages may cross the API boundary."""
+
+
+def endpoint(role, route):
+    base = required(role + "_BASE").strip()
+    try:
+        url = httpx.URL(base)
+    except httpx.InvalidURL:
+        raise ModelError(f"{role} invalid {role}_BASE URL.") from None
+    if (
+        url.scheme not in ("https", "http")
+        or not url.host
+        or url.userinfo
+        or url.fragment
+    ):
+        raise ModelError(
+            f"{role} set {role}_BASE to an HTTP(S) URL without credentials or fragments."
+        )
+    path = url.path.rstrip("/")
+    if not path.endswith(route):
+        path += route
+    return url.copy_with(path=path)
+
+
+MODEL_CA = Path("certs/model-ca.pem")
+
+
+@lru_cache(maxsize=2)
+def tls_context(role):
+    # Keep the image's system trust as well as HTTPX's default certificate roots.
+    ctx = ssl.create_default_context()
+    ctx.load_verify_locations(cafile=certifi.where())
+    try:
+        if MODEL_CA.exists():
+            ctx.load_verify_locations(cafile=str(MODEL_CA))
+    except OSError:
+        raise ModelError(
+            f"{role} cannot load certs/model-ca.pem. Check PEM format and read permissions."
+        ) from None
+    return ctx
+
+
+def connection_hint(exc):
+    cause = exc
+    while cause is not None:
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            if cause.verify_code in {62, 64}:
+                return "TLS hostname mismatch. Use a hostname covered by the gateway certificate."
+            if cause.verify_code in {9, 10}:
+                return "TLS certificate expired or not yet valid. Check the gateway and system clock."
+            return "TLS certificate verification failed. Check certs/model-ca.pem and the server's certificate chain."
+        if isinstance(cause, ssl.SSLError):
+            return "TLS handshake failed. Check HTTPS, port and client certificate requirements."
+        if isinstance(cause, socket.gaierror):
+            return "DNS lookup failed. Check the gateway hostname and container DNS."
+        if isinstance(cause, ConnectionRefusedError):
+            return "Connection refused. Check host, port and service listener."
+        cause = cause.__cause__ or cause.__context__
+    if isinstance(exc, httpx.TimeoutException):
+        return "Request timed out. Check routing, gateway latency and TIMEOUT."
+    return f"Connection failed ({type(exc).__name__}). Check the gateway and network."
+
+
 def post(role, route, **payload):
-    url = required(role + "_BASE").rstrip("/") + route
-    model = required(role + "_MODEL")
+    url = endpoint(role, route)
+    model = required(role + "_MODEL").strip()
     headers = {}
-    if key := os.getenv(role + "_KEY"):
+    key = os.getenv(role + "_KEY", "").strip()
+    if key:
+        if key.lower().startswith("bearer "):
+            key = key[7:].strip()
+        if (
+            not key
+            or not key.isascii()
+            or any(c.isspace() or not c.isprintable() for c in key)
+        ):
+            raise ModelError(
+                f"{role} invalid {role}_KEY. Use the raw bearer token on one line."
+            )
         headers["Authorization"] = "Bearer " + key
     try:
         r = httpx.post(
             url,
             json={"model": model, **payload},
             headers=headers,
+            verify=tls_context(role) if url.scheme == "https" else True,
             timeout=float(os.getenv("TIMEOUT", "120")),
             trust_env=False,
+            follow_redirects=False,
         )
-    except httpx.HTTPError as e:
-        raise RuntimeError(
-            f"{role} connection failed ({type(e).__name__}). Check host, port, TLS and timeout."
+    except httpx.HTTPError as exc:
+        raise ModelError(f"{role} {connection_hint(exc)}") from None
+    if not r.is_success:
+        hint = {
+            401: f"Check {role}_KEY and token expiry.",
+            403: f"Check {role}_KEY permissions for {role}_MODEL.",
+            404: f"Check {role}_BASE including the API prefix (often /v1) and {role}_MODEL.",
+            405: f"Check {role}_BASE and the POST route.",
+            413: "Input exceeds the gateway payload limit.",
+            429: "Gateway rate limit or quota reached.",
+        }.get(r.status_code, "Check gateway and model service logs.")
+        if r.is_redirect:
+            hint = f"Redirect refused. Use the final API URL for {role}_BASE."
+        if r.status_code in {400, 422}:
+            hint = f"Check {role}_MODEL and " + (
+                "EMBED_STYLE."
+                if role == "EMBED"
+                else "image support and request limits."
+            )
+        raise ModelError(f"{role} POST {route} returned HTTP {r.status_code}. {hint}")
+    try:
+        data = r.json()
+    except ValueError:
+        raise ModelError(
+            f"{role} response was not JSON. Check the API route and gateway authentication."
         ) from None
-    if r.is_error:
-        raise RuntimeError(
-            f"{role} {route} returned HTTP {r.status_code}. Check the model alias, credentials, payload support and server logs."
+    if not isinstance(data, dict) or data.get("error"):
+        raise ModelError(
+            f"{role} unexpected API response. Check the model gateway logs."
         )
-    return r.json()
+    return data
 
 
 def image_url(image, limit):
@@ -92,13 +195,25 @@ def embed(text, role="passage", image=False):
         "EMBED", "/embeddings", input=[text], encoding_format="float", **kwargs
     )
     rows = result.get("data", [])
-    if len(rows) != 1 or "embedding" not in rows[0]:
+    if (
+        not isinstance(rows, list)
+        or len(rows) != 1
+        or not isinstance(rows[0], dict)
+        or "embedding" not in rows[0]
+    ):
         raise ValueError("Expected one vector from /embeddings")
     v = rows[0]["embedding"]
-    if isinstance(v, str):
-        raw = base64.b64decode(v, validate=True)
-        v = struct.unpack(f"<{len(raw) // 4}f", raw)
-    norm = math.hypot(*v)
+    try:
+        if isinstance(v, str):
+            raw = base64.b64decode(v, validate=True)
+            v = struct.unpack(f"<{len(raw) // 4}f", raw)
+        if not isinstance(v, (list, tuple)):
+            raise ValueError
+        norm = math.hypot(*v)
+    except (ValueError, TypeError, struct.error, OverflowError):
+        raise ModelError(
+            "EMBED expected a float vector or base64 float32 data."
+        ) from None
     if not norm or not math.isfinite(norm):
         raise ValueError("Embedding is zero or nonfinite")
     return [x / norm for x in v]
@@ -121,13 +236,18 @@ def chat(parts):
         stream=False,
         max_tokens=int(os.getenv("MAX_TOKENS", "1200")),
     )
-    choice = result["choices"][0]
+    try:
+        choice = result["choices"][0]
+        answer = choice["message"].get("content")
+    except (IndexError, KeyError, TypeError, AttributeError):
+        raise ModelError(
+            "CHAT expected an OpenAI chat completion. Check the API route and model."
+        ) from None
     if choice.get("finish_reason") == "length":
-        raise RuntimeError("Inkling ran out of output tokens. Raise MAX_TOKENS.")
-    answer = choice["message"].get("content")
+        raise ModelError("CHAT Inkling ran out of output tokens. Raise MAX_TOKENS.")
     if not isinstance(answer, str) or not answer.strip():
-        raise RuntimeError(
-            "No final Inkling response. Check the chat template and reasoning budget."
+        raise ModelError(
+            "CHAT No final Inkling response. Check the chat template and reasoning budget."
         )
     return answer.strip(), result.get("usage", {})
 
@@ -138,3 +258,45 @@ def picture(url):
 
 def words(text):
     return {"type": "text", "text": text}
+
+
+def check_endpoints():
+    """Probe the same routes as indexing and vision chat without using any documents."""
+    print(
+        "Trust store: system + public roots"
+        + (
+            " + certs/model-ca.pem"
+            if MODEL_CA.is_file()
+            else " (no certs/model-ca.pem)"
+        )
+    )
+    ok = True
+    for role in ("EMBED", "CHAT"):
+        auth = "Bearer configured" if os.getenv(role + "_KEY", "").strip() else "no key"
+        print(f"{role} ({auth})", flush=True)
+        try:
+            if role == "EMBED":
+                v = embed("Slide Pilot connection test")
+                print(f"EMBED OK ({len(v)} dimensions)")
+            else:
+                with Image.new("RGB", (256, 256), "blue") as im:
+                    chat(
+                        [
+                            words("Reply with just the color of this image."),
+                            picture(image_url(im, 256)),
+                        ]
+                    )
+                print("CHAT OK (test image accepted)")
+        except ModelError as exc:
+            print(f"FAILED: {exc}")
+            ok = False
+        except (ValueError, TypeError, KeyError, struct.error) as exc:
+            print(
+                f"{role} FAILED. Check {role}_BASE, {role}_MODEL, payload settings and response format ({type(exc).__name__})."
+            )
+            ok = False
+    return ok
+
+
+if __name__ == "__main__":
+    raise SystemExit(0 if check_endpoints() else 1)

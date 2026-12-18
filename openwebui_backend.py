@@ -1,5 +1,6 @@
 """Launch an authenticated Slide Pilot API for the official Open WebUI service."""
 
+import asyncio
 import json
 import os
 import socket
@@ -72,6 +73,7 @@ def launch(port):
         os.environ["SLIDE_DATA"] = str(root / "openwebui")
     import documents
     from api import create_app
+    from models import ModelError
 
     if source is not None:
         print(f"Preparing slides from {source}/", flush=True)
@@ -90,13 +92,29 @@ def launch(port):
             ):
                 raise
             print(
-                "Nemotron unavailable. Check EMBED_BASE, EMBED_MODEL, EMBED_STYLE and access. Using keyword search.",
+                "Nemotron unavailable. "
+                + (
+                    str(exc)
+                    if isinstance(exc, ModelError)
+                    else "Check EMBED_BASE, EMBED_MODEL and EMBED_STYLE."
+                )
+                + " Using keyword search.",
                 flush=True,
             )
             documents.build(source, lexical=True)
     target = ui_url()
     print(f"Open WebUI: {target}", flush=True)
-    uvicorn.run(create_app(target), host="127.0.0.1", port=port, access_log=False)
+    from webui_link import listeners
+
+    async def serve():
+        config = uvicorn.Config(
+            create_app(target), host="127.0.0.1", port=port, access_log=False
+        )
+        unix, tcp = await listeners(webui=False)
+        async with unix, tcp:
+            await uvicorn.Server(config).serve()
+
+    asyncio.run(serve())
 
 
 if __name__ == "__main__":

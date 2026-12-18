@@ -6,6 +6,7 @@ from collections import Counter
 
 import documents
 from engine import run
+from models import ModelError
 from reports import display
 
 
@@ -68,6 +69,9 @@ def reply(question):
             )
     try:
         result, _ = run(question, deck=deck, slides=pins, lexical=not hybrid)
+    except ModelError as exc:
+        print(str(exc), flush=True)
+        return str(exc)
     except (RuntimeError, ValueError) as exc:
         # Do not forward endpoint payloads, local file paths or credentials.
         print("Slide request failed:", type(exc).__name__, flush=True)

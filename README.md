@@ -24,6 +24,29 @@ The launcher uses the existing `localhost/slide-pilot:latest` image without rebu
 
 Use `sh launch-web.sh logs` for diagnostics and `sh launch-web.sh stop` to stop both services. Accounts and chats persist in a Docker volume. Everyone who can use the model shares access to all indexed slides.
 
+### Internal HTTPS model gateways
+
+For the Linux WebUI launcher, copy the **model gateway's issuing CA bundle** to `certs/model-ca.pem`. Include any necessary intermediate CA certificates in PEM format. Keep all private keys out of this folder. The launcher mounts the folder read-only into Slide Pilot. The pip build certificate and the runtime CA are independent.
+
+```bash
+mkdir -p certs
+cp /path/to/model-gateway-ca.pem certs/model-ca.pem
+sh launch-web.sh check
+sh launch-web.sh
+```
+
+Use the HTTPS hostname on the gateway certificate. Set `EMBED_BASE` and `CHAT_BASE` to the OpenAI-compatible API bases, including any gateway prefix and `/v1` where applicable. Complete endpoint URLs ending in `/embeddings` or `/chat/completions` also work. Set `EMBED_MODEL` and `CHAT_MODEL` to the served IDs. Enter raw bearer tokens in `EMBED_KEY` and `CHAT_KEY`. If one token authorizes both endpoints, put it in both fields. `PILOT_KEY` is a separate secret for the local connection between Open WebUI and Slide Pilot.
+
+The check makes two real requests from a temporary Slide Pilot container using a short test string and a generated blue square. It does not read decks, change the index, or print keys, URLs or response bodies. Expect **EMBED OK** and **CHAT OK**. This verifies the request formats and responses. Test visual accuracy separately with a known slide. On TLS failures check the issuer, intermediate chain, certificate hostname and read permissions. HTTP 401 or 403 points to credentials or access, 404 to the API prefix or model, and 400 or 422 to model or input compatibility. The client verifies certificates and hostnames, and it refuses redirects. Rerun the launcher after changing credentials or trust.
+
+### Open WebUI network isolation
+
+`sh launch-web.sh privacy` verifies the running Open WebUI container has only loopback, checks offline and telemetry settings, and reads the browser content policy from its local HTTP response. The launcher also runs this check on startup.
+
+Open WebUI uses [Docker's isolated network mode](https://docs.docker.com/engine/network/drivers/none/). A pair of Unix sockets in a dedicated volume carry the browser connection and the authenticated Slide Pilot connection. The UI container has no external network interface or model gateway credentials. The browser policy limits requests to the app and local resources. OpenTelemetry, version checks, automatic downloads, web search, community sharing and admin analytics are disabled. Online integrations and remote media are unavailable in this configuration. The UI stores chats locally. Its generated session key persists in the data volume, and the first upgrade may require signing in again.
+
+Slide Pilot retains host networking to send OCR text, questions and selected slide images to the configured model services. Data handling at those services is separate. Docker may contact the registry to obtain the image on first use. Use the offline image option above to avoid that pull.
+
 ### Open WebUI from a different computer
 
 By default the UI listens on `127.0.0.1:3030`. For an encrypted connection, keep that default, run `ssh -N -L 3030:127.0.0.1:3030 user@docker-host` on your browser computer and open [http://127.0.0.1:3030](http://127.0.0.1:3030) while SSH is running.
