@@ -15,6 +15,12 @@ Tested on Open WebUI v0.13.4-slim using simulated upstream model responses. Othe
 
 ## Read diagrams with thin or multi-piece arrows
 
+Ask the question normally. The Open WebUI Pipe uses focused crops and up to 12 connector records per slide on the first read. With **AUTO_ZOOM** enabled (the default), the model can request a closer look. The Pipe also recognizes common readability complaints such as “thin connector lines are not clearly readable.” This signal can miss uncertainty or trigger a retry unnecessarily. It cannot detect a confidently wrong answer.
+
+When visual detail is unclear the Pipe makes **at most one additional vision call**. It reuses the same slides and citation numbers, supplies overlapping views and expands the connector list to up to 30 paths per reviewed slide. The second call contains at most four images. It does not repeat embedding search. The response says which sources received enlarged views. When the result is still inconclusive, the Pipe shows the inspected slides and up to three matching paths per reviewed slide if available. Check geometry candidates against the original.
+
+A missing fact or disagreement alone does not request a closer look. Disable **AUTO_ZOOM** in the Function's Valves to cap normal questions at one vision call. The explicit commands below remain available for troubleshooting.
+
 To update an existing installation, copy the updated packaging files, including `connectors.py`, into the project. Keep your Dockerfile, `pilot.sh`, `.env`, `decks/` and `data/`. Rerun the same packaging command with the **same ID**. For example, if your original ID was `slide_pilot_vision`, run the following.
 
 ```sh
@@ -127,6 +133,6 @@ sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"
 
 LibreOffice renders PowerPoints during packaging. Native text, OCR labels and coordinates, lossless WebP slide images and optional vectors are saved together. The generated Function combines [pipe.py](pipe.py) and [slide_core.py](slide_core.py) with a compressed data literal. Open WebUI needs Pillow with WebP support, SQLite FTS5 and the built-in Function APIs. There is no runtime PowerPoint conversion, OCR service or tool server.
 
-The Pipe uses the last user message. It searches with BM25 and optional vector similarity, then sends up to two overviews and targeted crops in one vision request. Set `TOP_SLIDES` to 1 to reduce input size. Explicit slide numbers bypass search, including embeddings. To compare two slides try `Compare the arrows on slides 2 and 3 in flows.pptx`. A valid citation indicates which slide was supplied. Verify the answer against the original diagram.
+The Pipe uses the last user message. It searches with BM25 and optional vector similarity, then sends up to two overviews and targeted crops in the first vision request. Set `TOP_SLIDES` to 1 to reduce input size. Explicit slide numbers bypass search, including embeddings. To compare two slides try `Compare the arrows on slides 2 and 3 in flows.pptx`. A valid citation indicates which slide was supplied. Verify the answer against the original diagram.
 
 Start with a small collection. The full snapshot lives in Function source and is decoded in server memory. Large decks may hit browser, proxy, database or memory limits. For an unlabeled diagram or a keyword miss, ask by exact filename and slide number. If `List decks` works but visual reading fails, check the exact vision model ID, user access and multimodal input support. The existing server must be able to reach that model.

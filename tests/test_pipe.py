@@ -4,10 +4,12 @@ import asyncio
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
@@ -154,3 +156,110 @@ class StandalonePipe(unittest.TestCase):
         self.assertEqual(
             module.select_views(snapshot, "unmatched", None, None, None, 1), ([], [])
         )
+
+    def ask_with_responses(
+        self, replies, question="Where does Juniper lead?", *, auto=True, two=False
+    ):
+        self.row["diagram"] = {
+            "segments": 15,
+            "skipped": 0,
+            "paths": [
+                {
+                    "ends": ["Juniper", f"Destination {i}"],
+                    "parts": 1,
+                    "direction": "forward",
+                    "attached": False,
+                    "box": [10, 10, 80, 60],
+                }
+                for i in range(15)
+            ],
+        }
+        module = self.build(True)
+        model = module.Pipe()
+        model.valves.ALLOWED_USERS = "002"
+        model.valves.VISION_MODEL = "vision"
+        model.valves.EMBED_MODEL = "nemotron"
+        model.valves.AUTO_ZOOM = auto
+        if two:
+            rows = module.library()["slides"]
+            rows.append(dict(rows[0], slide=7))
+        users = SimpleNamespace(
+            Users=SimpleNamespace(get_user_by_id=AsyncMock(return_value=self.user))
+        )
+        with (
+            patch.dict(sys.modules, {"open_webui.models.users": users}),
+            patch.object(module, "query_embedding", return_value=[1, 0]) as query,
+            patch.object(module, "read_slides", side_effect=replies) as vision,
+        ):
+            body = {"messages": [{"role": "user", "content": question}]}
+            response = asyncio.run(model.pipe(body, self.user))
+        inputs = [c.args[-1] for c in vision.await_args_list]
+        return response, inputs, query.await_count
+
+    def test_readability_fallback(self):
+        text = "The thin connector lines are not clearly readable enough to correctly match elements of the diagram."
+        answer, inputs, embeds = self.ask_with_responses([text, "To Archive [S1]."])
+        self.assertEqual(embeds, 1)
+        self.assertIn("To Archive [S1]", answer)
+        self.assertIn("Checked enlarged views", answer)
+        first, second = inputs
+        self.assertIn("NEEDS_DETAIL", first[0]["text"])
+        self.assertNotIn(text, str(second))
+        self.assertNotIn("Destination 14", str(first))
+        self.assertIn("Destination 14", str(second))
+        self.assertEqual(sum(p["type"] == "image_url" for p in second), 3)
+        self.assertIn("overlapping detail", str(second))
+
+    def test_targeted_retry_preserves_source_order(self):
+        out, inputs, embeds = self.ask_with_responses(
+            ["NEEDS_DETAIL [S2]", "Archive [S2]"], two=True
+        )
+        self.assertEqual(embeds, 1)
+        self.assertIn("[S2] Quarterly.pptx · slide 7", out)
+        self.assertNotIn("NEEDS_DETAIL", out)
+        self.assertEqual(len(inputs), 2)
+        labels = [
+            p["text"] for p in inputs[-1] if "overlapping detail" in p.get("text", "")
+        ]
+        self.assertEqual(len(labels), 2)
+        self.assertTrue(all("[S2] slide number 7" in label for label in labels))
+        self.assertEqual(sum(p["type"] == "image_url" for p in inputs[-1]), 4)
+
+    def test_uncertainty_stops_after_one_review(self):
+        out, inputs, embeds = self.ask_with_responses(
+            ["UNSUPPORTED. Arrowhead too faint.", "NEEDS_DETAIL [S1]"], two=True
+        )
+        self.assertEqual((len(inputs), embeds), (2, 1))
+        self.assertEqual(sum(p["type"] == "image_url" for p in inputs[-1]), 4)
+        self.assertIn("still unclear", out)
+        self.assertIn("Geometry candidate", out)
+        self.assertNotIn("NEEDS_DETAIL", out)
+        out, inputs, _ = self.ask_with_responses(
+            ["NEEDS_DETAIL [S1]", RuntimeError("secret")]
+        )
+        self.assertIn("could not be checked", out)
+        self.assertNotIn("secret", out)
+        self.assertEqual(len(inputs), 2)
+
+    def test_no_unnecessary_retries(self):
+        for answer in [
+            "Archive [S1].",
+            "UNSUPPORTED. No capacity is given.",
+            "UNSUPPORTED. Two slides disagree.",
+            "NEEDS_DETAIL [S9]",
+            "No citation",
+            "A guess [S2]",
+        ]:
+            with self.subTest(answer=answer):
+                _, inputs, embeds = self.ask_with_responses([answer])
+                self.assertEqual((len(inputs), embeds), (1, 1))
+        _, inputs, _ = self.ask_with_responses(
+            ["UNSUPPORTED. Lines unreadable."], auto=False
+        )
+        self.assertEqual(len(inputs), 1)
+        self.assertNotIn("NEEDS_DETAIL", inputs[0][0]["text"])
+        _, inputs, embeds = self.ask_with_responses(
+            ["UNSUPPORTED. Illegible."], "Zoom: Describe slide 3"
+        )
+        self.assertEqual((len(inputs), embeds), (1, 0))
+        self.assertIn("overlapping detail", str(inputs[0]))

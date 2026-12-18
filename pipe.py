@@ -1,7 +1,7 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 1.2.0
+version: 1.3.0
 """
 
 import asyncio
@@ -16,6 +16,9 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from slide_core import (
+    connection_line,
+    detail_targets,
+    diagram_paths,
     diagram_report,
     embedding_payload,
     embedding_vector,
@@ -54,6 +57,12 @@ def last_question(body):
     return ""
 
 
+def slide_views(snapshot, row, question, mode):
+    raw = base64.b64decode(snapshot["images"][row["image"]], validate=True)
+    with Image.open(io.BytesIO(raw)) as im:
+        return prepare_views(im, row, question, mode)
+
+
 def select_views(snapshot, question, deck, pins, query, count, mode="detail"):
     rows = [r for r in snapshot["slides"] if not deck or r["deck"] == deck]
     if pins:
@@ -63,12 +72,35 @@ def select_views(snapshot, question, deck, pins, query, count, mode="detail"):
         chosen = rank_slides(rows, question, query, snapshot["vectors"].__getitem__)[
             :count
         ]
-    views = []
-    for row in chosen:
-        raw = base64.b64decode(snapshot["images"][row["image"]], validate=True)
-        with Image.open(io.BytesIO(raw)) as im:
-            views.append(prepare_views(im, row, question, mode))
-    return chosen, views
+    return chosen, [slide_views(snapshot, row, question, mode) for row in chosen]
+
+
+def review_views(snapshot, question, chosen, views, targets):
+    """Keep citation order and cap a second request at four images."""
+    result = []
+    for i, row in enumerate(chosen, 1):
+        if i in targets:
+            zoomed = slide_views(snapshot, row, question, "zoom")
+            # For two targets, both overlapping halves cover each entire slide.
+            result.append(zoomed[1:] if len(targets) == 2 else zoomed)
+        else:
+            result.append(views[i - 1][:1])
+    return result
+
+
+def matching_connections(chosen, targets, question):
+    # Surface only relevant evidence when a closer look still cannot resolve it.
+    lines = []
+    for i in sorted(targets):
+        for score, path in diagram_paths(chosen[i - 1], question)[:3]:
+            if score:
+                lines.append(f"- [S{i}] " + connection_line(path))
+    if not lines:
+        return ""
+    return (
+        "PowerPoint paths for review. Geometry candidates are unconfirmed.\n"
+        + "\n".join(lines)
+    )
 
 
 async def vllm_query(request, user, model_info, payload):
@@ -171,6 +203,10 @@ class Pipe:
         )
         TOP_SLIDES: int = Field(
             default=2, ge=1, le=2, description="Slides to read per search."
+        )
+        AUTO_ZOOM: bool = Field(
+            default=True,
+            description="Allow one extra vision call with enlarged views and more connector evidence when visual detail is unclear.",
         )
 
     def __init__(self):
@@ -284,29 +320,53 @@ class Pipe:
                 + "No matching labels. Ask about a specific slide by number.\n\n"
                 + inventory(rows, False)
             )
+        auto = self.valves.AUTO_ZOOM and command != "zoom"
+        reviewed = {1} if command == "zoom" else set()
         try:
             answer = await read_slides(
-                __request__, user, model, question_parts(question, views, chosen)
+                __request__,
+                user,
+                model,
+                question_parts(
+                    question, views, chosen, allow_detail=auto, reviewing=reviewed
+                ),
             )
         except Exception:
             return (
                 notice
                 + "Slide reading failed. Check VISION_MODEL, your model access and image support in Open WebUI."
             )
+        if auto and (targets := detail_targets(answer, len(chosen))):
+            reviewed = targets
+            try:
+                enlarged = await asyncio.to_thread(
+                    review_views, snapshot, question, chosen, views, targets
+                )
+                # Re-evaluate from the source. Never feed the model its earlier guess.
+                answer = await read_slides(
+                    __request__,
+                    user,
+                    model,
+                    question_parts(question, enlarged, chosen, reviewing=targets),
+                )
+                notice += (
+                    "Checked enlarged views of "
+                    + ", ".join(f"[S{i}]" for i in sorted(targets))
+                    + ".\n\n"
+                )
+            except Exception:
+                notice += "The enlarged view could not be checked.\n\n"
         status, text = validate_answer(answer, views)
         sources = [
             f"[S{i}] {r['deck']} · slide {r['slide']} · revision {r['revision'][:10]}"
             for i, r in enumerate(chosen, 1)
         ]
-        if status != "answered":
-            hint = "Slides inspected"
-            if command != "zoom":
-                hint += (
-                    ". To inspect both halves of one slide, try `Zoom: In "
-                    + chosen[0]["deck"]
-                    + " slide "
-                    + str(chosen[0]["slide"])
-                    + ", ...`"
-                )
-            return notice + "\n\n".join([text, hint, *sources])
+        unclear = detail_targets(answer, len(chosen))
+        if status != "answered" or unclear:
+            if status == "invalid_citations" and unclear:
+                text = "I couldn't verify the visual detail from these slides."
+            paths = matching_connections(chosen, reviewed, question)
+            if paths:
+                text += "\n\n" + paths
+            return notice + "\n\n".join([text, "Slides inspected", *sources])
         return notice + "\n\n".join([text, *sources])
