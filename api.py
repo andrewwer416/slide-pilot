@@ -6,13 +6,14 @@ import time
 import uuid
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from engine import run
 from models import required
 from reports import display
+from web import register
 
 
 class Request(BaseModel):
@@ -30,12 +31,12 @@ def create_app():
         ):
             raise HTTPException(401, "Unauthorized")
 
-    app = FastAPI(
-        dependencies=[Depends(auth)], docs_url=None, redoc_url=None, openapi_url=None
-    )
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    protected = APIRouter(dependencies=[Depends(auth)])
+    register(app, protected)
     model = "slide-pilot"
 
-    @app.get("/v1/models")
+    @protected.get("/v1/models")
     def listing():
         return {
             "object": "list",
@@ -44,7 +45,7 @@ def create_app():
             ],
         }
 
-    @app.post("/v1/chat/completions")
+    @protected.post("/v1/chat/completions")
     def answer(req: Request):
         if req.model != model:
             raise HTTPException(404, "Unknown model")
@@ -105,4 +106,5 @@ def create_app():
 
         return StreamingResponse(events(), media_type="text/event-stream")
 
+    app.include_router(protected)
     return app

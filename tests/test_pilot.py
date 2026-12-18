@@ -153,6 +153,33 @@ class Pilot(unittest.TestCase):
         with self.assertRaises(ValueError):
             models.cosine([1], [2, 3])
 
+    def test_browser(self):
+        client = TestClient(api.create_app())
+        home = client.get("/")
+        self.assertEqual(home.status_code, 200)
+        self.assertIn("Slide Pilot", home.text)
+        self.assertEqual(client.get("/ui/library").status_code, 401)
+        self.assertEqual(client.post("/ui/examples").status_code, 401)
+        self.assertEqual(
+            client.post("/ui/ask", json={"question": "Quartz?"}).status_code, 401
+        )
+        self.assertEqual(client.post("/v1/chat/completions", json={}).status_code, 401)
+        client.headers["Authorization"] = "Bearer test"
+        self.assertEqual(client.get("/ui/library").json(), {"count": 0})
+        self.assertEqual(
+            client.post("/ui/ask", json={"question": "Quartz?"}).status_code, 409
+        )
+        with patch.object(documents, "build") as build:
+            client.post("/ui/examples")
+            build.assert_called_once_with(Path("examples"), lexical=True)
+            documents.write_json(
+                self.root / "index.json", {"config": None, "slides": [{}]}
+            )
+            self.assertEqual(
+                client.post("/ui/examples").json(), {"count": 1, "hybrid": False}
+            )
+            build.assert_called_once()
+
     def test_guardrails(self):
         for answer, status in [
             ("Yes [S3]", "invalid_citations"),
@@ -218,5 +245,7 @@ class Pilot(unittest.TestCase):
         self.assertIn(
             "flows.pptx · slide 2", r.json()["choices"][0]["message"]["content"]
         )
+        web_answer = client.post("/ui/ask", json={"question": "Quartz Archive?"})
+        self.assertIn("flows.pptx · slide 2", web_answer.json()["answer"])
         stream = client.post("/v1/chat/completions", json={**req, "stream": True})
         self.assertIn("data: [DONE]", stream.text)
