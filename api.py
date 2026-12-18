@@ -1,0 +1,108 @@
+"""Single-scope OpenAI-compatible adapter. No per-user access control."""
+
+import json
+import secrets
+import time
+import uuid
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+from engine import run
+from models import required
+from reports import display
+
+
+class Request(BaseModel):
+    model: str
+    messages: list[dict]
+    stream: bool = False
+
+
+def create_app():
+    key = required("PILOT_KEY")
+
+    def auth(authorization: Annotated[str | None, Header()] = None):
+        if not secrets.compare_digest(
+            (authorization or "").encode(), ("Bearer " + key).encode()
+        ):
+            raise HTTPException(401, "Unauthorized")
+
+    app = FastAPI(
+        dependencies=[Depends(auth)], docs_url=None, redoc_url=None, openapi_url=None
+    )
+    model = "slide-pilot"
+
+    @app.get("/v1/models")
+    def listing():
+        return {
+            "object": "list",
+            "data": [
+                {"id": model, "object": "model", "created": 0, "owned_by": "local"}
+            ],
+        }
+
+    @app.post("/v1/chat/completions")
+    def answer(req: Request):
+        if req.model != model:
+            raise HTTPException(404, "Unknown model")
+        user = next(
+            (
+                m.get("content")
+                for m in reversed(req.messages)
+                if m.get("role") == "user"
+            ),
+            None,
+        )
+        if isinstance(user, list):
+            user = " ".join(
+                p["text"]
+                for p in user
+                if isinstance(p, dict)
+                and p.get("type") == "text"
+                and isinstance(p.get("text"), str)
+            )
+        if not isinstance(user, str) or not user.strip() or len(user) > 4000:
+            raise HTTPException(400, "Expected a text question up to 4000 characters")
+        try:
+            r, _ = run(user)
+        except Exception as error:
+            print("Pilot request failed:", type(error).__name__, flush=True)
+            raise HTTPException(
+                502, "Slide retrieval or inference failed. Check the CLI configuration."
+            ) from None
+        meta = {
+            "id": "chatcmpl-" + uuid.uuid4().hex,
+            "model": model,
+            "created": int(time.time()),
+        }
+        msg = {"role": "assistant", "content": display(r)}
+        if not req.stream:
+            return {
+                **meta,
+                "object": "chat.completion",
+                "choices": [{"index": 0, "message": msg, "finish_reason": "stop"}],
+            }
+
+        def events():
+            for delta, reason in ((msg, None), ({}, "stop")):
+                yield (
+                    "data: "
+                    + json.dumps(
+                        {
+                            **meta,
+                            "object": "chat.completion.chunk",
+                            "choices": [
+                                {"index": 0, "delta": delta, "finish_reason": reason}
+                            ],
+                        }
+                    )
+                    + "\n\n"
+                )
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(events(), media_type="text/event-stream")
+
+    return app

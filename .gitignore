@@ -1,0 +1,13 @@
+.venv/
+.env
+__pycache__/
+.ruff_cache/
+data/
+decks/
+*.tar.gz
+
+# Local overrides and portable build outputs
+.env.*
+!.env.example
+image.sha256
+*.zip

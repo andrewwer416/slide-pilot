@@ -1,0 +1,222 @@
+"""Run in the supplied container to include actual LibreOffice and Tesseract."""
+
+import base64
+import io
+import json
+import os
+import shutil
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+import api
+import documents
+import engine
+import models
+import reports
+import slides
+
+
+class Fake(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.calls.append(data)
+        if self.path == "/v1/embeddings":
+            assert self.headers.get("Authorization") == "Bearer emb"
+            text = data["input"][0]
+            v = [1, 0] if "quartz" in text.lower() else [0, 1]
+            response = {"data": [{"embedding": v}]}
+        elif self.path == "/v1/chat/completions":
+            assert self.headers.get("Authorization") == "Bearer chat"
+            # Check plumbing only. The fake uses the known fixture slide number.
+            parts = data["messages"][0]["content"]
+            for part in parts:
+                if part["type"] == "image_url":
+                    url = part["image_url"]["url"]
+                    Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))).verify()
+            answer = "Archive [S1]" if "number 2" in parts[1]["text"] else "Quartz [S1]"
+            if "[S2]" in str(parts):
+                answer = "Fixture [S1] and [S2]"
+            response = {"choices": [{"message": {"content": answer}}]}
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(response).encode())
+
+
+class Pilot(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.root = Path(d.name)
+        for mod in (engine, documents, reports):
+            m = patch.object(mod, "DATA", self.root)
+            m.start()
+            self.addCleanup(m.stop)
+        engine.read_vector.cache_clear()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+        server.calls = []
+        self.calls = server.calls
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = "http://127.0.0.1:" + str(server.server_port) + "/v1"
+        env = patch.dict(
+            os.environ,
+            EMBED_MODEL="fake-nemotron",
+            CHAT_MODEL="fake-inkling",
+            EMBED_BASE=base,
+            CHAT_BASE=base,
+            EMBED_KEY="emb",
+            CHAT_KEY="chat",
+            PILOT_KEY="test",
+            EMBED_STYLE="prefix",
+            IMAGE_EMBED="0",
+            OCR_LANG="eng",
+        )
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_hidden_order(self):
+        pptx = self.root / "hidden.pptx"
+        with ZipFile("examples/flows.pptx") as src, ZipFile(pptx, "w") as dest:
+            for name in src.namelist():
+                body = src.read(name)
+                if name == "ppt/slides/slide2.xml":
+                    body = body.replace(b"<p:sld ", b'<p:sld show="0" ')
+                dest.writestr(name, body)
+        self.assertEqual(documents.visible_numbers(pptx), [1, 3, 4])
+        if shutil.which("soffice"):
+            documents.build(pptx, True, True)
+            self.assertEqual(
+                [
+                    s["slide"]
+                    for s in json.loads((self.root / "index.json").read_bytes())[
+                        "slides"
+                    ]
+                ],
+                [1, 3, 4],
+            )
+
+    @unittest.skipUnless(
+        shutil.which("soffice") and shutil.which("tesseract"),
+        "container integration test",
+    )
+    def test_dense_preview(self):
+        documents.build(Path("examples/routing.pptx"), lexical=True)
+        result, selected = engine.run(
+            "At Canyon depot, where does Saffron route a label mismatch?",
+            lexical=True,
+            preview=True,
+            top=1,
+        )
+        self.assertEqual(result["status"], "preview")
+        self.assertEqual(result["candidates"][0]["slide"], 2)
+        self.assertEqual(len(selected[0]), 2)
+        self.assertFalse(self.calls)
+        self.assertIn(
+            "Prepared images", reports.save_report(result, selected).read_text()
+        )
+        row = engine.search("Canyon", lexical=True)[0]
+        with Image.open(self.root / row["path"]) as im:
+            x1, y1, x2, y2 = engine.region(im, row["boxes"], result["question"])
+            self.assertLess(y1, 600)
+            self.assertGreater(y2, 870)
+            self.assertLess(x1, 1400)
+            self.assertGreater(x2, 1600)
+
+    def test_protocol(self):
+        self.assertEqual(models.embed("abc", "query"), [0, 1])
+        self.assertEqual(self.calls[-1]["input"], ["query: abc"])
+        with patch.dict(os.environ, EMBED_STYLE="nim", IMAGE_EMBED="1"):
+            models.embed("data:image/png;base64,abc", image=True)
+            self.assertEqual(self.calls[-1]["input_type"], "passage")
+            self.assertEqual(self.calls[-1]["modality"], "image")
+        with patch.object(
+            models, "post", return_value={"data": [{"embedding": [0, 0]}]}
+        ):
+            with self.assertRaises(ValueError):
+                models.embed("zero")
+        with self.assertRaises(ValueError):
+            models.cosine([1], [2, 3])
+
+    def test_guardrails(self):
+        for answer, status in [
+            ("Yes [S3]", "invalid_citations"),
+            ("No", "invalid_citations"),
+            ("UNSUPPORTED: too small", "unsupported"),
+        ]:
+            with patch.object(models, "chat", return_value=(answer, {})):
+                self.assertEqual(engine.interpret("q", [[]], [{"slide": 1}])[0], status)
+        with self.assertRaises(ValueError):
+            engine.run("x", box=[0, 0, 1.2, 1])
+        with self.assertRaises(ValueError):
+            engine.run("x", slides=[1, 2, 3])
+
+    @unittest.skipUnless(
+        shutil.which("soffice") and shutil.which("tesseract"),
+        "container integration test",
+    )
+    def test_end_to_end(self):
+        deck = Path("examples/flows.pptx")
+        documents.build(deck, lexical=True)
+        slides.example(True)
+        self.assertFalse(self.calls)
+        with patch.object(
+            documents, "export", side_effect=AssertionError("duplicate render")
+        ):
+            documents.build(deck)
+            count = len(self.calls)
+            self.assertGreaterEqual(count, 3)
+            documents.build(deck)
+            self.assertEqual(len(self.calls), count)
+        self.assertTrue(self.calls[0]["input"][0].startswith("passage: "))
+        slides.example(False)
+        result, views = engine.run("Compare Quartz and Archive")
+        self.assertEqual([len(x) for x in views], [2, 2])
+        self.assertEqual(result["status"], "answered")
+        self.assertEqual([r["slide"] for r in result["candidates"][:2]], [2, 3])
+        result["question"] = "<script>alert(1)</script>"
+        html = reports.save_report(result, views).read_text()
+        self.assertNotIn("<script>", html)
+        self.assertEqual(html.count("data:image/png;base64,"), 4)
+        with patch.dict(os.environ, INDEX_TAG="new"):
+            with self.assertRaises(ValueError):
+                engine.search("Quartz")
+            with patch.object(models, "embed", side_effect=RuntimeError("interrupted")):
+                with self.assertRaises(RuntimeError):
+                    documents.build(deck)
+        self.assertTrue(engine.search("Quartz"))
+        with patch.dict(os.environ, EMBED_STYLE="nim", IMAGE_EMBED="1"):
+            documents.build(deck)
+            self.assertIn("image", engine.search("Quartz")[0]["scores"])
+        documents.build(deck)
+        client = TestClient(api.create_app())
+        self.assertEqual(client.get("/v1/models").status_code, 401)
+        client.headers["Authorization"] = "Bearer test"
+        self.assertEqual(
+            client.get("/v1/models").json()["data"][0]["id"], "slide-pilot"
+        )
+        req = {
+            "model": "slide-pilot",
+            "messages": [{"role": "user", "content": "Quartz Archive?"}],
+        }
+        r = client.post("/v1/chat/completions", json=req)
+        self.assertIn(
+            "flows.pptx · slide 2", r.json()["choices"][0]["message"]["content"]
+        )
+        stream = client.post("/v1/chat/completions", json={**req, "stream": True})
+        self.assertIn("data: [DONE]", stream.text)

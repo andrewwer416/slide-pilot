@@ -1,0 +1,12 @@
+services:
+  pilot:
+    image: localhost/slide-pilot:latest
+    build: .
+    pull_policy: never
+    env_file: .env
+    volumes:
+      - ./data:/pilot/data
+      - ./decks:/pilot/decks:ro
+      - ./examples:/pilot/examples:ro
+    ports:
+      - "127.0.0.1:8787:8787"
