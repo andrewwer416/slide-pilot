@@ -4,6 +4,26 @@ Find the slide with Nemotron. Test what Inkling 2 Mini can read from the overvie
 
 This is a single-user test harness for **trusted decks**. It includes a command line, two sample presentations, inspectable HTML and JSON reports and an optional Open WebUI adapter. Bring your own running model endpoints. No GPU is required on the client. No model weights, paid services, Docling, MCP server or vector database are required for the client.
 
+## Launch Open WebUI on Linux with an existing Slide Pilot image
+
+With Docker Compose v2, a built Slide Pilot image and a configured `.env` including `PILOT_KEY`, run this from the project folder.
+
+```bash
+sh launch-web.sh
+```
+
+Open **[http://127.0.0.1:3030](http://127.0.0.1:3030)** on the Docker host. On first use, create the local Open WebUI admin account. The launcher connects Open WebUI to Slide Pilot automatically. The account password is separate from `PILOT_KEY`. Older ports 8787 and 8788 may still serve the API or the original test page.
+
+1. Select **slide-pilot** and send **List decks** to see the files, slide counts and search mode. This works without a chat model call.
+2. With the two samples, expect seven slides. Ask **At Canyon depot, where does Saffron route a label mismatch?** Look for Juniper and a citation to routing.pptx slide 2.
+3. To test vision without search, ask **Describe slide 2 in routing.pptx**. Use a filename from the list when testing your own slides.
+
+Place trusted `.pptx` or `.pdf` files directly in `decks/` and rerun `sh launch-web.sh` after changes. This indexes the files under `data/openwebui/` and leaves the CLI index intact. With an empty folder, the launcher uses an existing non-sample CLI index if available, otherwise the bundled samples. Open WebUI attachments do not populate this index. If you see **Keyword search only**, check the embedding settings below and restart with the decks present. You can still ask about specific slide numbers.
+
+The launcher uses the existing `localhost/slide-pilot:latest` image without rebuilding it. Set `SLIDE_PILOT_IMAGE` in `.env` for a different local tag. It pulls the official `ghcr.io/open-webui/open-webui:v0.13.4-slim` image on first use if needed. For an offline install, place a Docker archive of that tag named `slide-pilot-openwebui-amd64.tar.gz` beside the launcher before starting, or set `OPENWEBUI_IMAGE` to your local mirror tag.
+
+Use `sh launch-web.sh logs` for diagnostics and `sh launch-web.sh stop` to stop both services. Accounts and chats persist in a Docker volume. Both services bind to host loopback. To change ports, set `SLIDE_UI_PORT` (3030) and `SLIDE_API_PORT` (8789) in `.env`. From a different computer, forward the UI port with `ssh -L 3030:127.0.0.1:3030 user@docker-host` and open the same URL locally. Everyone who can use the model shares access to all indexed slides.
+
 ## Linux quick start
 
 Unzip and enter the project folder. Use Docker Engine or Podman. The portable x86-64 bundle includes a Linux image. The smaller source archive builds the image over the network. The launcher loads or builds it once and prefers an existing local image tagged `localhost/slide-pilot:latest`. Set `ENGINE=podman` to select Podman explicitly.
@@ -120,7 +140,7 @@ sh pilot.sh ask "Where does the retry arrow from gateway A terminate?" --deck ne
 - **overview** sends one image per slide up to 1,200 pixels on the long edge.
 - **full** sends one image per slide up to 2,400 pixels. A server may resize it internally.
 - **detail**, the default, adds one crop per slide up to 1,600 pixels when question terms match OCR boxes. It favors body labels over titles. Without a match it sends just the overview. Use `--box left,top,right,bottom` for a manual rectangle in fractions of the image from the upper left. The same box applies to every chosen slide.
-- **--preview** saves prepared images without calling Inkling. Nemotron is still used unless you also select `--lexical` or pin a slide. **--top 1** limits evidence to the first match. **--slides 2,3** pins two explicit slide numbers. Supply an exact filename with `--deck` for multiple decks. Slide numbers in natural language alone do not pin the search.
+- **--preview** saves prepared images without calling Inkling. Nemotron is still used unless you also select `--lexical` or pin a slide. **--top 1** limits evidence to the first match. **--slides 2,3** pins two explicit slide numbers. Supply an exact filename with `--deck` for multiple decks. The CLI requires the flag. In Open WebUI you can type “slide 2 in flows.pptx”.
 - **--lexical** bypasses Nemotron. A lexical index needs this flag for unpinned searches. Rerun index without it before using the hybrid API. An Inkling-only pinned test works on a lexical index.
 
 ## Windows or macOS with Docker Desktop
@@ -149,7 +169,7 @@ python3 -m venv .venv
 
 Copy and configure the environment file, then substitute `.venv/bin/python slides.py` for `sh pilot.sh`. The Python dependencies in the source archive are ranges. Use the prebuilt container for the tested runtime.
 
-## Open WebUI
+## Connect a separately managed Open WebUI
 
 Set PILOT_KEY to a long random secret and publish a hybrid index. On Linux run `sh pilot.sh serve`. On Docker Desktop run `docker compose run --rm --service-ports pilot serve --host 0.0.0.0`. The Desktop port maps to host loopback. In Open WebUI add an [OpenAI-compatible connection](https://docs.openwebui.com/getting-started/quick-start/connect-a-provider/starting-with-openai-compatible/) with a reachable base ending in `/v1`, PILOT_KEY, and model `slide-pilot`. A local process can use `http://127.0.0.1:8787/v1`. Open WebUI in a separate container needs a reachable private host or service address. Keep access limited to authorized machines. Do not index these decks twice.
 

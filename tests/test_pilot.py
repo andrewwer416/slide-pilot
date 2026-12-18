@@ -180,6 +180,42 @@ class Pilot(unittest.TestCase):
             )
             build.assert_called_once()
 
+    def test_openwebui(self):
+        target = "http://127.0.0.1:3030"
+        client = TestClient(api.create_app(target))
+        self.assertEqual(
+            client.get("/", follow_redirects=False).headers["location"], target
+        )
+        self.assertEqual(client.get("/ui/library").status_code, 404)
+        self.assertEqual(client.get("/v1/models").status_code, 401)
+        client.headers["Authorization"] = "Bearer test"
+
+        def ask(q):
+            body = {
+                "model": "slide-pilot",
+                "messages": [{"role": "user", "content": q}],
+            }
+            return client.post("/v1/chat/completions", json=body).json()["choices"][0][
+                "message"
+            ]["content"]
+
+        self.assertIn("no active index", ask("List decks"))
+        documents.write_json(
+            self.root / "index.json",
+            {
+                "config": None,
+                "slides": [
+                    {"deck": "flow.pptx", "slide": 2, "text": "Quartz"},
+                    {"deck": "map.pdf", "slide": 1, "text": "Canyon"},
+                ],
+            },
+        )
+        self.assertIn("2 slides indexed. Keyword search only", ask("List decks"))
+        self.assertIn("flow.pptx", ask("unrelated"))
+        self.assertIn("deck filename", ask("Describe slide 2"))
+        self.assertIn("missing or hidden", ask("Show slide 3 in flow.pptx"))
+        self.assertFalse(self.calls)
+
     def test_guardrails(self):
         for answer, status in [
             ("Yes [S3]", "invalid_citations"),
@@ -245,6 +281,18 @@ class Pilot(unittest.TestCase):
         self.assertIn(
             "flows.pptx · slide 2", r.json()["choices"][0]["message"]["content"]
         )
+        req_pin = {
+            "model": "slide-pilot",
+            "messages": [{"role": "user", "content": "Describe slide 2 in flows.pptx"}],
+        }
+        with patch.object(
+            models, "embed", side_effect=AssertionError("pinned search called embed")
+        ):
+            pinned = client.post("/v1/chat/completions", json=req_pin)
+            self.assertIn(
+                "flows.pptx · slide 2",
+                pinned.json()["choices"][0]["message"]["content"],
+            )
         web_answer = client.post("/ui/ask", json={"question": "Quartz Archive?"})
         self.assertIn("flows.pptx · slide 2", web_answer.json()["answer"])
         stream = client.post("/v1/chat/completions", json={**req, "stream": True})

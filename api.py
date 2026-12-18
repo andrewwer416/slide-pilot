@@ -7,13 +7,11 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 
-from engine import run
 from models import required
-from reports import display
-from web import register
+from slide_chat import reply
 
 
 class Request(BaseModel):
@@ -22,7 +20,7 @@ class Request(BaseModel):
     stream: bool = False
 
 
-def create_app():
+def create_app(webui_url=None):
     key = required("PILOT_KEY")
 
     def auth(authorization: Annotated[str | None, Header()] = None):
@@ -33,7 +31,15 @@ def create_app():
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     protected = APIRouter(dependencies=[Depends(auth)])
-    register(app, protected)
+    if webui_url:
+
+        @app.get("/")
+        def home():
+            return RedirectResponse(webui_url)
+    else:
+        from web import register
+
+        register(app, protected)
     model = "slide-pilot"
 
     @protected.get("/v1/models")
@@ -68,7 +74,7 @@ def create_app():
         if not isinstance(user, str) or not user.strip() or len(user) > 4000:
             raise HTTPException(400, "Expected a text question up to 4000 characters")
         try:
-            r, _ = run(user)
+            text = reply(user)
         except Exception as error:
             print("Pilot request failed:", type(error).__name__, flush=True)
             raise HTTPException(
@@ -79,7 +85,7 @@ def create_app():
             "model": model,
             "created": int(time.time()),
         }
-        msg = {"role": "assistant", "content": display(r)}
+        msg = {"role": "assistant", "content": text}
         if not req.stream:
             return {
                 **meta,

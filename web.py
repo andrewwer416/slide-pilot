@@ -9,8 +9,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 import documents
-from engine import run
-from reports import display
+from slide_chat import reply
 
 INDEX_LOCK = Lock()
 
@@ -68,12 +67,11 @@ def register(app, protected):
                 409, "No index yet. Reload to set up the sample slides."
             )
         try:
-            result, _ = run(item.question, lexical=not state["hybrid"])
+            return {"answer": reply(item.question)}
         except Exception as error:
             raise HTTPException(
                 502, "Could not answer. Check the model endpoints and the active index."
             ) from error
-        return {"answer": display(result)}
 
 
 PAGE = """<!doctype html>

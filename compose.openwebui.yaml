@@ -1,0 +1,54 @@
+# Linux host networking lets both services reach models bound to host loopback.
+services:
+  slides:
+    image: "${SLIDE_PILOT_IMAGE:-localhost/slide-pilot:latest}"
+    pull_policy: never
+    network_mode: host
+    env_file: .env
+    environment:
+      SLIDE_API_PORT: "${SLIDE_API_PORT:-8789}"
+      SLIDE_UI_PORT: "${SLIDE_UI_PORT:-3030}"
+      PILOT_KEY: "${PILOT_KEY:?Set PILOT_KEY in .env}"
+    working_dir: /pilot
+    user: "${SLIDE_RUN_AS:-}"
+    entrypoint: ["python", "openwebui_backend.py"]
+    volumes:
+      - ./data:/pilot/data:z
+      - ./decks:/pilot/decks:ro,z
+      - ./examples:/pilot/examples:ro,z
+      - ./api.py:/pilot/api.py:ro,z
+      - ./openwebui_backend.py:/pilot/openwebui_backend.py:ro,z
+      - ./slide_chat.py:/pilot/slide_chat.py:ro,z
+    healthcheck:
+      test: ["CMD", "python", "openwebui_backend.py", "health"]
+      interval: 4s
+      timeout: 5s
+      retries: 150
+  openwebui:
+    image: "${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.13.4-slim}"
+    network_mode: host
+    environment:
+      HOST: 127.0.0.1
+      PORT: "${SLIDE_UI_PORT:-3030}"
+      WEBUI_URL: "http://127.0.0.1:${SLIDE_UI_PORT:-3030}"
+      WEBUI_AUTH: "true"
+      OFFLINE_MODE: "true"
+      ENABLE_PERSISTENT_CONFIG: "false"
+      ENABLE_OLLAMA_API: "false"
+      ENABLE_OPENAI_API: "true"
+      OPENAI_API_BASE_URLS: "http://127.0.0.1:${SLIDE_API_PORT:-8789}/v1"
+      OPENAI_API_KEYS: "${PILOT_KEY:?Set PILOT_KEY in .env}"
+      DEFAULT_MODELS: "slide-pilot"
+      ENABLE_TITLE_GENERATION: "false"
+      ENABLE_FOLLOW_UP_GENERATION: "false"
+      ENABLE_TAGS_GENERATION: "false"
+      ENABLE_AUTOCOMPLETE_GENERATION: "false"
+    volumes:
+      - openwebui-data:/app/backend/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${SLIDE_UI_PORT:-3030}/health >/dev/null"]
+      interval: 4s
+      timeout: 5s
+      retries: 150
+volumes:
+  openwebui-data:
