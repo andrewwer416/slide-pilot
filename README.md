@@ -48,12 +48,53 @@ The default job has networking disabled. It does not need `.env` or Nemotron. If
 
 ## Optional Nemotron hybrid search
 
-Keep keyword search until the embedding gateway can return a vector. A successful chat call does not establish permission to use the embeddings route.
+### Test Nemotron 3.5 Embed 8B on vLLM
 
-1. On the preparation machine, copy `.env.example` to `.env` if needed. Configure `EMBED_BASE` with the API prefix, `EMBED_MODEL`, `EMBED_KEY` with the raw bearer token and the provider's `EMBED_STYLE`. Alternatively set `EMBED_URL` to the exact vector route provided by the gateway owner. `EMBED_USE_CHAT_KEY=1` explicitly shares `CHAT_KEY` on the same origin only. The endpoint CA goes in `certs/model-ca.pem`, separate from the pip build CA.
-2. Run `sh package.sh --hybrid`. This enables network access for embedding slide text and optionally images if the gateway supports NIM multimodal embeddings. Model credentials and endpoint settings stay on the preparation machine.
-3. On the Open WebUI server, the same embedding model must be registered with an approved OpenAI-compatible connection that supports embeddings. Set the Function's `EMBED_MODEL` to its WebUI model ID and give intended users access to it. Configure provider credentials and TLS trust on that server separately. A custom packaging URL cannot change Open WebUI's own provider routes.
-4. Check `List decks` and then ask an unpinned question. Hybrid search combines keyword and vector ranks. If the runtime embedding call fails, the Pipe reports the fallback and uses keywords. A blank `EMBED_MODEL` always uses keywords. A failed hybrid build requires fixing the gateway or rerunning `sh package.sh` without the flag.
+Start on the packaging machine. Keep your existing image, Dockerfile, `pilot.sh`, API key and CA. Update the packager scripts in the project. If creating a new `.env`, use `.env.example` as a starting point. Check these entries in your local `.env` and remove any old `EMBED_URL` override unless you have an explicit route from your gateway administrator.
+
+```ini
+EMBED_BASE=https://gateway.example.org/team/v1
+EMBED_MODEL=nvidia/Nemotron-3.5-Embed-8B-BF16
+EMBED_STYLE=vllm
+IMAGE_EMBED=1
+```
+
+Substitute your actual base URL and the exact ID served by vLLM or its gateway. Set `EMBED_KEY` to the raw bearer token locally. `EMBED_USE_CHAT_KEY=1` selects `CHAT_KEY` instead, only on the same origin. For internal HTTPS place the model gateway CA in `certs/model-ca.pem`. Your pip CA remains separate.
+
+```sh
+sh package.sh --check-embed
+```
+
+This diagnostic never mounts your decks or writes an index. For an API base ending in `/v1`, the check compares your model ID with the provider's model list, then tests embeddings even if listing is unavailable. It sends synthetic text and, when `IMAGE_EMBED=1`, two generated PNGs. Look for **TEXT OK**, **QUERY OK**, **IMAGE OK** and **VISUAL MATCH OK**. The last check asks whether a text query for a red circle ranks its image ahead of a blue square. It is a basic retrieval check. Validate difficult diagrams separately.
+
+| Result | What to check |
+|---|---|
+| Model ID missing or unknown | Use the exact served alias, including case. A model name from another deployment might differ. A missing listing is inconclusive if the POST succeeds. |
+| POST returns HTTP 404 | Confirm the gateway prefix and the embedding route forwarded to the pooling server. The chat service can be reachable independently. A GET-only error from `/v1/models` does not block the check. |
+| Text succeeds, image fails | Verify that the deployment accepts image content and uses the Nemotron retrieval template. NVIDIA's vLLM example includes `--chat-template-content-format openai`. Check gateway request size limits too. |
+| Identical image vectors or VISUAL MATCH REVIEW | Verify the server passes image content to the model. Inspect the template and evaluate a known diagram before relying on visual retrieval. |
+
+The example uses [NVIDIA's vLLM format for Nemotron 3.5 Embed 8B](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16#online-serving). Choose the style your deployment exposes and rerun the check after changing it. There is no automatic retry against another route.
+
+| `EMBED_STYLE` | POST route for a base ending in `/team/v1` | Payload |
+|---|---|---|
+| `vllm` | `/team/v2/embed` | [vLLM Embed v2](https://docs.vllm.ai/en/stable/models/pooling_models/embed/) with query or document inputs |
+| `vllm-v1` | `/team/v1/embeddings` | vLLM messages using the Nemotron 3.5 template, including image URL blocks. Requires a gateway that passes messages through. |
+| `nim` | `/team/v1/embeddings` | NVIDIA NIM input type and modality |
+| `prefix` or `server` | `/team/v1/embeddings` | Text with local prefixes or raw text. Use `IMAGE_EMBED=0`. |
+
+### Build and verify a private test model
+
+With image embeddings enabled, hybrid packaging sends both extracted text and rendered slides to your configured provider. Try the synthetic slides first by adding `--sample` below. Use only approved decks and providers for real data.
+
+```sh
+sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"
+```
+
+1. Import `data/packages/slide_pilot_vision.json` using the access steps above. Your existing keyword model stays in place.
+2. Register the same embedding model in a server-managed [OpenAI-compatible connection](https://docs.openwebui.com/getting-started/quick-start/connect-a-provider/starting-with-openai-compatible/) in Open WebUI. Use the provider base ending in `/v1`. For vLLM v2 the Pipe derives the sibling `/v2/embed` URL on that connection and uses its credentials. A custom packaging `EMBED_URL` stays local and cannot reroute queries on the WebUI server. Verify that the WebUI server trusts the provider's CA.
+3. Set the Function's `EMBED_MODEL` to the registered model ID, including a WebUI connection prefix if applicable. Keep the vision model and allowlist configured. Grant approved users access to both models. No change to global Documents settings is needed.
+4. `List decks` confirms the package contains image vectors when hybrid search is enabled. It makes no embedding call. Ask an ordinary question **without a slide number**. Look for **Hybrid search used text and slide image vectors.** If the query call fails, the Pipe reports the fallback and uses keywords. A blank `EMBED_MODEL` always uses keywords.
 
 ## How it works and limits
 

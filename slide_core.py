@@ -2,8 +2,10 @@
 
 import base64
 import io
+import math
 import re
 import sqlite3
+import struct
 from collections import Counter, defaultdict
 
 from PIL import Image
@@ -122,6 +124,72 @@ def picture(url):
 
 def words(text):
     return {"type": "text", "text": text}
+
+
+def vllm_path(base_path):
+    """Keep the gateway prefix and replace only a trailing API version."""
+    path = base_path.rstrip("/")
+    if path.endswith("/v2/embed"):
+        return path
+    if path.endswith("/v1/embeddings"):
+        path = path.removesuffix("/v1/embeddings")
+    elif path.endswith(("/v1", "/v2")):
+        path = path[:-3]
+    return path + "/v2/embed"
+
+
+def embedding_payload(style, text, role, image=False):
+    """Use matching retrieval templates for offline slides and online queries."""
+    if role not in ("query", "passage") or (image and role != "passage"):
+        raise ValueError("Expected a text query or a text/image passage")
+    if style in ("vllm", "vllm-v1"):
+        content = [picture(text) if image else words(text)]
+        if style == "vllm":
+            return {
+                "input_type": "query" if role == "query" else "document",
+                "inputs": [{"content": content}],
+                "embedding_types": ["float"],
+                "truncate": "END",
+            }
+        # Nemotron 3.5's retrieval template takes the prefix in a system message.
+        return {
+            "messages": [
+                {"role": "system", "content": role + ":"},
+                {"role": "user", "content": content},
+            ],
+            "encoding_format": "float",
+        }
+    if style == "prefix":
+        text = f"{role}: {text}"
+    payload = {"input": [text], "encoding_format": "float"}
+    if style == "nim":
+        payload.update(input_type=role, modality="image" if image else "text")
+    return payload
+
+
+def embedding_vector(result, style):
+    try:
+        if style == "vllm":
+            rows = result["embeddings"]["float"]
+        else:
+            rows = result["data"]
+        if not isinstance(rows, list) or len(rows) != 1:
+            raise ValueError
+        vector = rows[0] if style == "vllm" else rows[0]["embedding"]
+        if isinstance(vector, str):
+            raw = base64.b64decode(vector, validate=True)
+            vector = struct.unpack(f"<{len(raw) // 4}f", raw)
+        if not isinstance(vector, (list, tuple)):
+            raise ValueError
+        norm = math.hypot(*vector)
+    except (KeyError, TypeError, ValueError, struct.error, OverflowError):
+        target = "embeddings.float[0]" if style == "vllm" else "data[0].embedding"
+        raise ValueError(
+            f"EMBED expected one float vector in {target}. Check EMBED_STYLE."
+        ) from None
+    if not norm or not math.isfinite(norm):
+        raise ValueError("Embedding is zero or nonfinite")
+    return [x / norm for x in vector]
 
 
 def question_parts(question, selected, chosen):

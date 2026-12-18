@@ -1,27 +1,30 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 1.0.0
+version: 1.1.0
 """
 
 import asyncio
 import base64
 import io
 import json
-import math
 import zlib
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 from PIL import Image
 from pydantic import BaseModel, Field
 
 from slide_core import (
+    embedding_payload,
+    embedding_vector,
     inventory,
     parse_question,
     prepare_views,
     question_parts,
     rank_slides,
     validate_answer,
+    vllm_path,
 )
 
 # The packager replaces this constant with compressed JSON data only.
@@ -67,6 +70,45 @@ def select_views(snapshot, question, deck, pins, query, count):
     return chosen, views
 
 
+async def vllm_query(request, user, model_info, payload):
+    # Open WebUI's standard helper appends /embeddings. vLLM v2 is a sibling
+    # route on the same admin-managed provider. Never read a URL from a chat.
+    from open_webui.routers import openai
+
+    url, key, config = await openai.get_openai_connection(model_info["urlIdx"])
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme not in ("https", "http")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.query
+        or parsed.fragment
+        or config.get("azure")
+        or config.get("provider") == "azure"
+    ):
+        raise ValueError("Expected an OpenAI-compatible vLLM connection")
+    target = parsed._replace(path=vllm_path(parsed.path)).geturl()
+    payload["model"] = openai.strip_provider_model_prefix(
+        payload["model"], config.get("prefix_id")
+    )
+    headers, cookies = await openai.get_headers_and_cookies(
+        request, url, key, config, user=user
+    )
+    session = await openai.get_session()
+    async with session.post(
+        target,
+        json=payload,
+        headers=headers,
+        cookies=cookies,
+        allow_redirects=False,
+        ssl=openai.AIOHTTP_CLIENT_SESSION_SSL,
+        timeout=openai.get_client_timeout(),
+    ) as response:
+        if response.status != 200:
+            raise ValueError("vLLM embedding request failed")
+        return await response.json()
+
+
 async def query_embedding(request, user, model, question, style):
     from open_webui.routers.openai import embeddings
     from open_webui.utils.models import check_model_access
@@ -77,16 +119,12 @@ async def query_embedding(request, user, model, question, style):
         raise ValueError("Unregistered embedding model")
     if user.role != "admin":
         await check_model_access(user, model_info)
-    text = f"query: {question}" if style == "prefix" else question
-    payload = {"model": model, "input": [text], "encoding_format": "float"}
-    if style == "nim":
-        payload.update(input_type="query", modality="text")
-    response = await embeddings(request, payload, user)
-    vector = response["data"][0]["embedding"]
-    length = math.hypot(*vector)
-    if not length or not math.isfinite(length):
-        raise ValueError("Invalid embedding")
-    return [x / length for x in vector]
+    payload = {"model": model, **embedding_payload(style, question, "query")}
+    if style == "vllm":
+        response = await vllm_query(request, user, model_info, payload)
+    else:
+        response = await embeddings(request, payload, user)
+    return embedding_vector(response, style)
 
 
 async def read_slides(request, user, model, parts):
@@ -172,6 +210,8 @@ class Pipe:
         hybrid = bool(snapshot["style"] and self.valves.EMBED_MODEL.strip())
         immediate, deck, pins = parse_question(question, rows, hybrid)
         if immediate:
+            if hybrid and any("image_vector" in row for row in rows):
+                immediate += "\n\nSlide image vectors included. Ask without slide numbers to test live search."
             return immediate
         model = self.valves.VISION_MODEL.strip()
         if not model or model == body.get("model"):
@@ -193,6 +233,11 @@ class Pipe:
                 )
                 if len(query) != snapshot["dimensions"]:
                     raise ValueError("Embedding dimensions changed")
+                notice = (
+                    "Hybrid search used text and slide image vectors.\n\n"
+                    if any("image_vector" in row for row in rows)
+                    else "Hybrid search used text vectors.\n\n"
+                )
             except Exception:
                 query = None
                 notice = "Embedding search unavailable. Used keywords.\n\n"

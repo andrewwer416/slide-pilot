@@ -1,9 +1,7 @@
 """Two independently configured OpenAI-compatible services."""
 
-import base64
 import hashlib
 import json
-import math
 import os
 import re
 import secrets
@@ -16,11 +14,11 @@ from pathlib import Path
 import certifi
 import httpx
 from dotenv import load_dotenv
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from slide_core import cosine as cosine
+from slide_core import embedding_payload, embedding_vector, picture, vllm_path, words
 from slide_core import image_url as image_url
-from slide_core import picture, words
 
 load_dotenv(Path.cwd() / ".env", interpolate=False)
 
@@ -38,12 +36,14 @@ def digest(x):
 
 def settings():
     style = os.getenv("EMBED_STYLE", "prefix")
-    if style not in ("prefix", "server", "nim"):
-        raise ValueError("EMBED_STYLE must be prefix, server, or nim")
+    if style not in ("prefix", "server", "nim", "vllm", "vllm-v1"):
+        raise ValueError("EMBED_STYLE must be prefix, server, nim, vllm or vllm-v1")
     images = os.getenv("IMAGE_EMBED", "0")
-    if images not in ("0", "1") or (images == "1" and style != "nim"):
+    if images not in ("0", "1") or (
+        images == "1" and style not in ("nim", "vllm", "vllm-v1")
+    ):
         raise ValueError(
-            "IMAGE_EMBED=1 requires EMBED_STYLE=nim and a compatible NIM server"
+            "IMAGE_EMBED=1 needs a multimodal server and EMBED_STYLE=vllm, vllm-v1 or nim"
         )
     exact = os.getenv("EMBED_URL", "").strip()
     return {
@@ -90,7 +90,9 @@ def endpoint(role, route):
         raise ModelError(
             "EMBED_BASE ends in /chat/completions. Use the shared API base or set EMBED_URL to the exact vector endpoint."
         )
-    if not path.endswith(route):
+    if route == "/v2/embed":
+        path = vllm_path(path)
+    elif not path.endswith(route):
         path += route
     return url.copy_with(path=path)
 
@@ -183,6 +185,28 @@ def auth_hint(role, field, key, response):
     )
 
 
+def missing_endpoint_hint(response, source, role):
+    # Only use the error body for classification. It can echo credentials and input.
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    if isinstance(body, dict):
+        error = body.get("error", body)
+        if isinstance(error, dict):
+            message = str(error.get("message", "")).lower()
+            code = str(error.get("code", "")).lower()
+            if code == "model_not_found" or (
+                "model" in message
+                and any(
+                    x in message
+                    for x in ("does not exist", "not found", "unknown model")
+                )
+            ):
+                return f"The server reports an unknown model. Check {role}_MODEL against its served model ID."
+    return f"Check {source}, the gateway route and {role}_MODEL. A 404 alone cannot distinguish these."
+
+
 def post(role, route, **payload):
     url = endpoint(role, route)
     model = required(role + "_MODEL").strip()
@@ -203,11 +227,12 @@ def post(role, route, **payload):
     if not r.is_success:
         source = endpoint_field(role)
         hint = {
-            404: f"Check {source} including the API prefix (often /v1) and {role}_MODEL.",
             405: f"Check {source} and the POST route.",
             413: "Input exceeds the gateway payload limit.",
             429: "Gateway rate limit or quota reached.",
         }.get(r.status_code, "Check gateway and model service logs.")
+        if r.status_code == 404:
+            hint = missing_endpoint_hint(r, source, role)
         if r.status_code in {401, 403}:
             hint = auth_hint(role, field, key, r)
         if r.is_redirect:
@@ -234,44 +259,16 @@ def post(role, route, **payload):
     return data
 
 
+def embedding_route():
+    return "/v2/embed" if os.getenv("EMBED_STYLE") == "vllm" else "/embeddings"
+
+
 def embed(text, role="passage", image=False):
     cfg = settings()
-    kwargs = {}
     if image and not cfg["images"]:
         raise ValueError("Image embedding disabled")
-    if cfg["style"] == "prefix":
-        text = f"{role}: {text}"
-    elif cfg["style"] == "nim":
-        kwargs["input_type"] = role
-        kwargs["modality"] = "image" if image else "text"
-    result = post(
-        "EMBED", "/embeddings", input=[text], encoding_format="float", **kwargs
-    )
-    rows = result.get("data", [])
-    if (
-        not isinstance(rows, list)
-        or len(rows) != 1
-        or not isinstance(rows[0], dict)
-        or "embedding" not in rows[0]
-    ):
-        raise ModelError(
-            "EMBED expected one vector in data[0].embedding. Check the gateway response format."
-        )
-    v = rows[0]["embedding"]
-    try:
-        if isinstance(v, str):
-            raw = base64.b64decode(v, validate=True)
-            v = struct.unpack(f"<{len(raw) // 4}f", raw)
-        if not isinstance(v, (list, tuple)):
-            raise ValueError
-        norm = math.hypot(*v)
-    except (ValueError, TypeError, struct.error, OverflowError):
-        raise ModelError(
-            "EMBED expected a float vector or base64 float32 data."
-        ) from None
-    if not norm or not math.isfinite(norm):
-        raise ValueError("Embedding is zero or nonfinite")
-    return [x / norm for x in v]
+    payload = embedding_payload(cfg["style"], text, role, image)
+    return embedding_vector(post("EMBED", embedding_route(), **payload), cfg["style"])
 
 
 def chat(parts):
@@ -302,7 +299,7 @@ def chat(parts):
 def compare_gateway():
     """Show only comparisons, never private URLs, identifiers, tokens or hashes."""
     try:
-        embed_url = endpoint("EMBED", "/embeddings")
+        embed_url = endpoint("EMBED", embedding_route())
         chat_url = endpoint("CHAT", "/chat/completions")
         _, embed_key = credentials("EMBED", embed_url)
         _, chat_key = credentials("CHAT", chat_url)
@@ -335,7 +332,7 @@ def check_endpoints():
     )
     compare_gateway()
     ok = True
-    for role, route in (("EMBED", "/embeddings"), ("CHAT", "/chat/completions")):
+    for role, route in (("EMBED", embedding_route()), ("CHAT", "/chat/completions")):
         try:
             url = endpoint(role, route)
             field, key = credentials(role, url)
@@ -369,6 +366,99 @@ def check_endpoints():
             )
             ok = False
     return ok
+
+
+def check_model_id(cfg):
+    # Query only the configured v1 provider, never another host or a guessed custom URL.
+    if endpoint_field("EMBED") != "EMBED_BASE":
+        print("Exact EMBED_URL overrides EMBED_BASE. Skipping model listing.")
+        return
+    url = endpoint("EMBED", "/models")
+    if not url.path.endswith("/v1/models"):
+        print(
+            "Skipping model listing. Use the provider base ending in /v1 for /v1/models."
+        )
+        return
+    _, key = credentials("EMBED", url)
+    try:
+        response = httpx.get(
+            url,
+            headers={"Authorization": "Bearer " + key} if key else {},
+            verify=tls_context("EMBED") if url.scheme == "https" else True,
+            timeout=10,
+            trust_env=False,
+            follow_redirects=False,
+        )
+        if not response.is_success:
+            print(
+                f"GET .../v1/models returned HTTP {response.status_code}. Testing embeddings directly."
+            )
+            return
+        items = response.json()["data"]
+        if not isinstance(items, list):
+            raise ValueError
+        found = any(
+            isinstance(item, dict) and item.get("id") == cfg["model"].strip()
+            for item in items
+        )
+        print(
+            "MODEL ID listed."
+            if found
+            else "MODEL ID not listed. Check the exact served alias. Testing it anyway."
+        )
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        print("Model listing unavailable. Testing embeddings directly.")
+
+
+def check_embed():
+    """No files or cache. Test passage, query and optional text-to-image ranking."""
+    try:
+        cfg = settings()
+        route = embedding_route()
+        url = endpoint("EMBED", route)
+        field, key = credentials("EMBED", url)
+        label = route_label("EMBED", route)
+        if label == route:
+            label = "..." + ("/v1" if url.path.endswith("/v1" + route) else "") + route
+        auth = f"Bearer from {field}" if key else "no key"
+        print(f"EMBED POST {label} ({cfg['style']}, {auth})", flush=True)
+        check_model_id(cfg)
+        text = embed("A red circle on a white background.")
+        print(f"TEXT OK ({len(text)} dimensions)", flush=True)
+        query = embed("red circle", "query")
+        cosine(query, text)
+        print(f"QUERY OK ({len(query)} dimensions)", flush=True)
+        if not cfg["images"]:
+            print(
+                "Image test skipped. Set IMAGE_EMBED=1 with a compatible EMBED_STYLE to test slides."
+            )
+            return True
+        vectors = []
+        for shape, color in (("ellipse", "red"), ("rectangle", "blue")):
+            with Image.new("RGB", (512, 384), "white") as im:
+                draw = ImageDraw.Draw(im)
+                getattr(draw, shape)((116, 52, 396, 332), fill=color)
+                vectors.append(embed(image_url(im, 1280), image=True))
+        red, blue = vectors
+        if red == blue:
+            raise ValueError(
+                "Distinct images returned identical vectors. Check multimodal processing."
+            )
+        red_score, blue_score = cosine(query, red), cosine(query, blue)
+        print(f"IMAGE OK (two distinct {len(red)}-dimensional vectors)")
+        print(
+            f"Red circle query vs red circle {red_score:.4f}, vs blue square {blue_score:.4f}"
+        )
+        if red_score <= blue_score:
+            print(
+                "VISUAL MATCH REVIEW. The red circle did not rank first. Check the model and template."
+            )
+            return False
+        print("VISUAL MATCH OK")
+        return True
+    except (ModelError, ValueError) as exc:
+        print(f"EMBED FAILED. {exc}")
+        return False
 
 
 if __name__ == "__main__":
