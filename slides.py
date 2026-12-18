@@ -104,21 +104,12 @@ def main():
     check.add_argument(
         "--lexical", action="store_true", help="Only test offline retrieval"
     )
-    serve = commands.add_parser("serve", help="Start the Open WebUI adapter")
-    serve.add_argument("--host", default="127.0.0.1")
-    serve.add_argument("--port", default=8787, type=int)
     args = vars(parser.parse_args())
     command = args.pop("cmd")
     if command == "index":
         documents.build(**args)
     elif command == "check":
         example(**args)
-    elif command == "serve":
-        import uvicorn
-
-        from api import create_app
-
-        uvicorn.run(create_app(), **args)
     else:
         r, selected = run(**args, read=command == "ask")
         print(display(r))

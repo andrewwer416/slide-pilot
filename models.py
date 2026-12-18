@@ -2,7 +2,6 @@
 
 import base64
 import hashlib
-import io
 import json
 import math
 import os
@@ -18,6 +17,10 @@ import certifi
 import httpx
 from dotenv import load_dotenv
 from PIL import Image
+
+from slide_core import cosine as cosine
+from slide_core import image_url as image_url
+from slide_core import picture, words
 
 load_dotenv(Path.cwd() / ".env", interpolate=False)
 
@@ -231,14 +234,6 @@ def post(role, route, **payload):
     return data
 
 
-def image_url(image, limit):
-    im = image.convert("RGB")
-    im.thumbnail((limit, limit), Image.Resampling.LANCZOS)
-    buf = io.BytesIO()
-    im.save(buf, "PNG")
-    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
-
-
 def embed(text, role="passage", image=False):
     cfg = settings()
     kwargs = {}
@@ -279,14 +274,6 @@ def embed(text, role="passage", image=False):
     return [x / norm for x in v]
 
 
-def cosine(a, b):
-    if len(a) != len(b):
-        raise ValueError(
-            "Embedding dimensions changed. Check the configuration and reindex."
-        )
-    return sum(x * y for x, y in zip(a, b))
-
-
 def chat(parts):
     result = post(
         "CHAT",
@@ -310,14 +297,6 @@ def chat(parts):
             "CHAT No final Inkling response. Check the chat template and reasoning budget."
         )
     return answer.strip(), result.get("usage", {})
-
-
-def picture(url):
-    return {"type": "image_url", "image_url": {"url": url}}
-
-
-def words(text):
-    return {"type": "text", "text": text}
 
 
 def compare_gateway():

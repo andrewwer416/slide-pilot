@@ -17,14 +17,11 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import httpx
-from fastapi.testclient import TestClient
 from PIL import Image
 
-import api
 import documents
 import engine
 import models
-import openwebui_backend
 import reports
 import slides
 
@@ -66,40 +63,6 @@ class Fake(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(response).encode())
 
 
-class WebUIListener(unittest.TestCase):
-    def test_listener_and_redirect(self):
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(openwebui_backend.ui_url(), "http://127.0.0.1:3030")
-        with (
-            patch.dict(os.environ, SLIDE_UI_HOST="192.0.2.14", SLIDE_UI_PORT="4030"),
-            patch("socket.socket") as sock,
-            patch("sys.stderr", io.StringIO()),
-        ):
-            self.assertEqual(openwebui_backend.ui_url(), "http://192.0.2.14:4030")
-            openwebui_backend.check_ui_host()
-            sock.return_value.__enter__.return_value.bind.assert_called_once_with(
-                ("192.0.2.14", 0)
-            )
-
-    def test_invalid_listener(self):
-        for host in ("0.0.0.0", "wrong", "192.0.2.1/24", "224.0.0.1"):
-            with (
-                self.subTest(host=host),
-                patch.dict(os.environ, SLIDE_UI_HOST=host),
-                self.assertRaisesRegex(SystemExit, "SLIDE_UI_HOST"),
-            ):
-                openwebui_backend.check_ui_host()
-        with (
-            patch.dict(os.environ, SLIDE_UI_HOST="192.0.2.10"),
-            patch("socket.socket") as sock,
-        ):
-            sock.return_value.__enter__.return_value.bind.side_effect = OSError(
-                "no such address"
-            )
-            with self.assertRaisesRegex(SystemExit, "Cannot bind"):
-                openwebui_backend.check_ui_host()
-
-
 class Pilot(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
@@ -127,7 +90,6 @@ class Pilot(unittest.TestCase):
             EMBED_USE_CHAT_KEY="0",
             EMBED_URL="",
             CHAT_KEY="chat",
-            PILOT_KEY="test",
             EMBED_STYLE="prefix",
             IMAGE_EMBED="0",
             OCR_LANG="eng",
@@ -384,69 +346,6 @@ class Pilot(unittest.TestCase):
                     models.chat([])
             self.assertEqual(len(srv.calls), 2)
 
-    def test_browser(self):
-        client = TestClient(api.create_app())
-        home = client.get("/")
-        self.assertEqual(home.status_code, 200)
-        self.assertIn("Slide Pilot", home.text)
-        self.assertEqual(client.get("/ui/library").status_code, 401)
-        self.assertEqual(client.post("/ui/examples").status_code, 401)
-        self.assertEqual(
-            client.post("/ui/ask", json={"question": "Quartz?"}).status_code, 401
-        )
-        self.assertEqual(client.post("/v1/chat/completions", json={}).status_code, 401)
-        client.headers["Authorization"] = "Bearer test"
-        self.assertEqual(client.get("/ui/library").json(), {"count": 0})
-        self.assertEqual(
-            client.post("/ui/ask", json={"question": "Quartz?"}).status_code, 409
-        )
-        with patch.object(documents, "build") as build:
-            client.post("/ui/examples")
-            build.assert_called_once_with(Path("examples"), lexical=True)
-            documents.write_json(
-                self.root / "index.json", {"config": None, "slides": [{}]}
-            )
-            self.assertEqual(
-                client.post("/ui/examples").json(), {"count": 1, "hybrid": False}
-            )
-            build.assert_called_once()
-
-    def test_openwebui(self):
-        target = "http://127.0.0.1:3030"
-        client = TestClient(api.create_app(target))
-        self.assertEqual(
-            client.get("/", follow_redirects=False).headers["location"], target
-        )
-        self.assertEqual(client.get("/ui/library").status_code, 404)
-        self.assertEqual(client.get("/v1/models").status_code, 401)
-        client.headers["Authorization"] = "Bearer test"
-
-        def ask(q):
-            body = {
-                "model": "slide-pilot",
-                "messages": [{"role": "user", "content": q}],
-            }
-            return client.post("/v1/chat/completions", json=body).json()["choices"][0][
-                "message"
-            ]["content"]
-
-        self.assertIn("no active index", ask("List decks"))
-        documents.write_json(
-            self.root / "index.json",
-            {
-                "config": None,
-                "slides": [
-                    {"deck": "flow.pptx", "slide": 2, "text": "Quartz"},
-                    {"deck": "map.pdf", "slide": 1, "text": "Canyon"},
-                ],
-            },
-        )
-        self.assertIn("2 slides indexed. Keyword search only", ask("List decks"))
-        self.assertIn("flow.pptx", ask("unrelated"))
-        self.assertIn("deck filename", ask("Describe slide 2"))
-        self.assertIn("missing or hidden", ask("Show slide 3 in flow.pptx"))
-        self.assertFalse(self.calls)
-
     def test_guardrails(self):
         for answer, status in [
             ("Yes [S3]", "invalid_citations"),
@@ -498,33 +397,3 @@ class Pilot(unittest.TestCase):
             documents.build(deck)
             self.assertIn("image", engine.search("Quartz")[0]["scores"])
         documents.build(deck)
-        client = TestClient(api.create_app())
-        self.assertEqual(client.get("/v1/models").status_code, 401)
-        client.headers["Authorization"] = "Bearer test"
-        self.assertEqual(
-            client.get("/v1/models").json()["data"][0]["id"], "slide-pilot"
-        )
-        req = {
-            "model": "slide-pilot",
-            "messages": [{"role": "user", "content": "Quartz Archive?"}],
-        }
-        r = client.post("/v1/chat/completions", json=req)
-        self.assertIn(
-            "flows.pptx · slide 2", r.json()["choices"][0]["message"]["content"]
-        )
-        req_pin = {
-            "model": "slide-pilot",
-            "messages": [{"role": "user", "content": "Describe slide 2 in flows.pptx"}],
-        }
-        with patch.object(
-            models, "embed", side_effect=AssertionError("pinned search called embed")
-        ):
-            pinned = client.post("/v1/chat/completions", json=req_pin)
-            self.assertIn(
-                "flows.pptx · slide 2",
-                pinned.json()["choices"][0]["message"]["content"],
-            )
-        web_answer = client.post("/ui/ask", json={"question": "Quartz Archive?"})
-        self.assertIn("flows.pptx · slide 2", web_answer.json()["answer"])
-        stream = client.post("/v1/chat/completions", json={**req, "stream": True})
-        self.assertIn("data: [DONE]", stream.text)

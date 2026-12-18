@@ -1,13 +1,19 @@
+# Offline packaging job. For optional model-assisted indexing use package.sh --hybrid.
 services:
   pilot:
     image: localhost/slide-pilot:latest
     build:
       context: .
     pull_policy: never
-    env_file: .env
+    network_mode: none
+    entrypoint: ["python", "package_model.py"]
+    command: []
     volumes:
-      - ./data:/pilot/data
-      - ./decks:/pilot/decks:ro
-      - ./examples:/pilot/examples:ro
-    ports:
-      - "127.0.0.1:8787:8787"
+      - ./data:/pilot/data:z
+      - ./decks:/pilot/decks:ro,z
+      - ./examples:/pilot/examples:ro,z
+      - ./models.py:/pilot/models.py:ro,z
+      - ./documents.py:/pilot/documents.py:ro,z
+      - ./pipe.py:/pilot/pipe.py:ro,z
+      - ./slide_core.py:/pilot/slide_core.py:ro,z
+      - ./package_model.py:/pilot/package_model.py:ro,z
