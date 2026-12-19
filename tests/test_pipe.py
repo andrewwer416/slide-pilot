@@ -288,6 +288,46 @@ class StandalonePipe(unittest.TestCase):
                 package_model.refresh(py)
             self.assertEqual(target.read_text(), expected)
 
+    def test_extract_copies_one_original_image_without_executing_function(self):
+        module = self.build(True)
+        original = base64.b64decode(next(iter(module.library()["images"].values())))
+        source = self.root / "demo.py"
+        source.write_text("raise RuntimeError('must never run')\n" + source.read_text())
+        for path in (source, self.root / "demo.json"):
+            image = package_model.extract_slide(path, "Quarterly.pptx", 3)
+            self.assertEqual(image.read_bytes(), original)
+            self.assertEqual(image.stat().st_mode & 0o077, 0)
+        with self.assertRaises(ValueError):
+            package_model.extract_slide(source, "Quarterly.pptx", 4)
+
+    def test_offline_search_scoring_and_identifier_lookup(self):
+        self.row["text"] = "label ABC-512 equipment"
+        self.build()
+        source = self.root / "demo.json"
+        cases = self.root / "cases.csv"
+        header = "question,expected_deck,expected_slides\n"
+        cases.write_text(
+            header
+            + "Where is ABC512?,Quarterly.pptx,3\nWhere is XYZ345?,Quarterly.pptx,3\n"
+        )
+        self.assertEqual(package_model.evaluate_search(source, cases), [1, None])
+        cases.write_text(
+            header + "In Quarterly.pptx slide 3 which code?,Quarterly.pptx,3\n"
+        )
+        with self.assertRaisesRegex(ValueError, "unpinned"):
+            package_model.evaluate_search(source, cases)
+        rows = [
+            {"text": f"Warehouse aisle {n} label on diagram AC-{n}"}
+            for n in range(100, 148)
+        ]
+        for number in range(100, 148):
+            for code in (f"AC-{number}", f"ac{number}"):
+                winner = pipe.rank_slides(
+                    rows, f"What does the {code} label point to?"
+                )[0]
+                self.assertEqual(winner["text"], rows[number - 100]["text"])
+                self.assertEqual(winner["scores"]["identifier_rank"], 1)
+
     def ask_with_responses(
         self,
         replies,
@@ -301,6 +341,9 @@ class StandalonePipe(unittest.TestCase):
         low_reasoning=False,
         single=False,
         max_zooms=None,
+        inspect=True,
+        preference=None,
+        high_effort="xhigh",
     ):
         # Hostile, unsupported or stale extraction data must never affect the
         # model, the first view, or user-visible fallback text.
@@ -312,6 +355,7 @@ class StandalonePipe(unittest.TestCase):
         model.valves.EMBED_MODEL = "nemotron"
         model.valves.AUTO_ZOOM = auto
         model.valves.NATIVE_TOOLS = native
+        model.valves.HIGH_REASONING_EFFORT = high_effort
         if max_tokens is not None:
             model.valves.VISION_MAX_TOKENS = max_tokens
         model.valves.LOW_REASONING = low_reasoning
@@ -358,9 +402,14 @@ class StandalonePipe(unittest.TestCase):
             ),
             patch.object(module, "query_embedding", return_value=[1, 0]) as query,
         ):
+            if inspect and ":" not in question:
+                question = "Inspect: " + question
+            who = dict(self.user)
+            if preference:
+                who["valves"] = model.UserValves(EFFORT=preference)
             body = {"messages": [{"role": "user", "content": question}]}
             response = asyncio.run(
-                model.pipe(body, self.user, request, __event_emitter__=emitter)
+                model.pipe(body, who, request, __event_emitter__=emitter)
             )
         inputs = [c.args[1] for c in vision.await_args_list]
         self.assertNotIn("UNTRUSTED_GUESS", str(inputs) + response)
@@ -392,6 +441,156 @@ class StandalonePipe(unittest.TestCase):
             for p in m["content"]
             if p["type"] == "image_url"
         ]
+
+    def test_effort_read_preserves_original_pixels_and_request_isolation(self):
+        image = Image.new("RGB", (2400, 1350), "white")
+        image.putpixel((2399, 1349), (0, 10, 20))
+        image.save(self.root / "slide.png")
+        for preference, prefix, expected in [
+            (None, "", "xhigh"),
+            ("Medium", "", "medium"),
+            ("Low", "", "low"),
+            ("Medium", "High: ", "xhigh"),
+            ("High", "Low: ", "low"),
+        ]:
+            out, calls, embeds = self.ask_with_responses(
+                [{"content": "A supported answer", "reasoning_content": "PRIVATE"}],
+                prefix + "In Quarterly.pptx slide 3, where is Archive?",
+                inspect=False,
+                preference=preference,
+                low_reasoning=True,
+            )
+            self.assertEqual((len(calls), embeds), (1, 0))
+            self.assertIn("A supported answer", out)
+            self.assertIn("[S1] Quarterly.pptx · slide 3", out)
+            self.assertNotIn("PRIVATE", out)
+            (payload,) = calls
+            self.assertEqual(payload["reasoning_effort"], expected)
+            self.assertNotIn("temperature", payload)
+            self.assertNotIn("max_tokens", payload)
+            self.assertNotIn("tools", payload)
+            self.assertNotIn("zoom_slide", str(payload))
+            self.assertEqual(len(payload["messages"]), 1)
+            (url,) = self.pictures(payload)
+            with Image.open(
+                io.BytesIO(base64.b64decode(url.split(",")[1]))
+            ) as received:
+                self.assertEqual(received.size, image.size)
+                self.assertEqual(received.tobytes(), image.tobytes())
+
+    def test_whole_slide_effort_failures_and_grounding(self):
+        for response, hint in [
+            ("Unknown [S7]", "invalid slide citations"),
+            ("UNSUPPORTED. Not visible.", "UNSUPPORTED"),
+            ("The content is unreadable.", "unreadable"),
+            ({"content": None, "reasoning": "PRIVATE"}, "no final text"),
+            (
+                SimpleNamespace(status_code=400, body=b"xhigh unsupported PRIVATE"),
+                "HIGH_REASONING_EFFORT",
+            ),
+            (TimeoutError(), "timed out"),
+            (self.zoom(), "tool call"),
+        ]:
+            out, calls, embeds = self.ask_with_responses([response], inspect=False)
+            self.assertEqual((len(calls), embeds), (1, 1))
+            self.assertIn(hint, out)
+            self.assertNotIn("PRIVATE", out)
+        out, calls, _ = self.ask_with_responses(
+            ["A reply"], "High: Read slide 3", high_effort="high", max_tokens=50000
+        )
+        self.assertEqual(calls[0]["reasoning_effort"], "high")
+        self.assertEqual(calls[0]["max_tokens"], 50000)
+        out, calls, _ = self.ask_with_responses(
+            ["A reply"], "Medium: compare slides 3 and 7", two=True
+        )
+        self.assertIn("missing or invalid", out)
+        self.assertEqual(len(self.pictures(calls[0])), 2)
+
+    def test_search_shows_real_ranked_candidates_without_vision(self):
+        out, calls, embeds = self.ask_with_responses(
+            [], "Search: Juniper Archive", two=True
+        )
+        self.assertEqual((len(calls), embeds), (0, 1))
+        self.assertIn("Ranked candidates", out)
+        self.assertIn("keywords", out)
+        self.assertIn("text vector", out)
+        self.assertIn("1. `Quarterly.pptx` · slide 3", out)
+        self.assertIn("2. `Quarterly.pptx` · slide 7", out)
+        out, calls, embeds = self.ask_with_responses([], "Search: slide 3")
+        self.assertEqual((len(calls), embeds), (0, 0))
+        self.assertIn("Pinned slides", out)
+
+    def test_high_retrieval_expands_only_on_missing_evidence(self):
+        result, calls, embeds = self.ask_with_responses(
+            ["NEED_MORE. PRIVATE_FIRST_GUESS", "Archive is visible."],
+            "High: What is Juniper?",
+            two=True,
+            single=True,
+        )
+        self.assertIn("Archive is visible.", result)
+        self.assertIn("[S1] Quarterly.pptx · slide 7", result)
+        self.assertIn("Rank 2", result)
+        self.assertNotIn("PRIVATE_FIRST_GUESS", result + str(calls[1]))
+        self.assertEqual((len(calls), embeds), (2, 1))
+        self.assertEqual([len(self.pictures(p)) for p in calls], [1, 1])
+        for response in (
+            "Answer.",
+            TimeoutError(),
+            {"content": None, "refusal": "PRIVATE"},
+        ):
+            _, calls, embeds = self.ask_with_responses(
+                [response], "High: What is Juniper?", two=True
+            )
+            self.assertEqual((len(calls), embeds), (1, 1))
+        result, calls, embeds = self.ask_with_responses(
+            ["UNSUPPORTED. Not present."],
+            "High: In Quarterly.pptx slide 3, what is Juniper?",
+            two=True,
+        )
+        self.assertEqual((len(calls), embeds), (1, 0))
+        result, calls, embeds = self.ask_with_responses(
+            ["I cannot verify the answer.", "NEED_MORE. More context."],
+            "High: What is Juniper?",
+            two=True,
+        )
+        self.assertEqual((len(calls), embeds), (2, 1))
+        self.assertIn("UNSUPPORTED", result)
+        self.assertNotIn("NEED_MORE", result)
+
+    def test_high_retrieval_uses_one_deadline_and_honors_candidate_limit(self):
+        module = self.build(True)
+        model = module.Pipe()
+        model.valves.ALLOWED_USERS = "002"
+        model.valves.VISION_MODEL = "vision"
+        model.valves.HIGH_MAX_SLIDES = 3
+        rows = module.library()["slides"]
+        rows.extend(dict(rows[0], slide=i) for i in range(4, 8))
+        users = SimpleNamespace(
+            Users=SimpleNamespace(get_user_by_id=AsyncMock(return_value=self.user))
+        )
+        waits = []
+
+        async def read(*args, **kwargs):
+            waits.append(kwargs["timeout"])
+            return {"content": "NEED_MORE"}
+
+        with (
+            patch.dict(sys.modules, {"open_webui.models.users": users}),
+            patch.object(module, "read_slides", side_effect=read),
+        ):
+            answer = asyncio.run(
+                model.pipe(
+                    {
+                        "messages": [
+                            {"role": "user", "content": "High: What is Juniper?"}
+                        ]
+                    },
+                    self.user,
+                )
+            )
+        self.assertIn("UNSUPPORTED", answer)
+        self.assertEqual(len(waits), 3)
+        self.assertTrue(900 >= waits[0] > waits[1] > waits[2] > 0)
 
     def test_nested_native_zoom_uses_original_pixels_and_preserves_citations(self):
         events = AsyncMock()
@@ -895,7 +1094,9 @@ class StandalonePipe(unittest.TestCase):
 
     def test_token_controls_and_private_reasoning(self):
         hidden = {"content": None, "reasoning_content": "secret"}
-        result, requests, embeds = self.ask_with_responses([hidden, "Answer [S1]"])
+        result, requests, embeds = self.ask_with_responses(
+            [hidden, "Answer [S1]"], max_tokens=8192
+        )
         self.assertIn("Answer [S1]", result)
         self.assertEqual(embeds, 1)
         self.assertNotIn("secret", result + str(requests))
@@ -952,7 +1153,9 @@ class StandalonePipe(unittest.TestCase):
             self.assertIn("completion_tokens=256", out)
             self.assertIn("reasoning_tokens=255", out)
             self.assertNotIn("secret", out + str(requests))
-        out, requests, _ = self.ask_with_responses([msg], "Overview: Read slide 3")
+        out, requests, _ = self.ask_with_responses(
+            [msg], "Overview: Read slide 3", max_tokens=8192
+        )
         self.assertEqual(len(requests), 1)
         self.assertIn("requested max_tokens=8192", out)
         out, requests, _ = self.ask_with_responses(

@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import csv
 import io
 import json
 import re
@@ -76,8 +77,8 @@ def function_code(data):
     return code
 
 
-def refresh(source):
-    """Reuse only the data literal. Never run or import the old Function."""
+def snapshot_literal(source):
+    """Read only the data literal. Never run or import the old Function."""
     if not source.is_file() or source.suffix not in (".py", ".json"):
         raise ValueError("Select your existing data/packages/<id>.py or .json file.")
     original = source.read_text(encoding="utf-8")
@@ -110,6 +111,82 @@ def refresh(source):
             raise ValueError
     except (ValueError, zlib.error):
         raise ValueError("Invalid Slide Pilot snapshot.") from None
+    return data
+
+
+def read_library(source):
+    raw = base64.b64decode(snapshot_literal(source), validate=True)
+    return json.loads(zlib.decompress(raw))
+
+
+def extract_slide(source, deck, slide):
+    """Copy the exact lossless image into a new private file next to the package."""
+    library = read_library(source)
+    matches = [
+        row
+        for row in library["slides"]
+        if row["deck"].casefold() == deck.casefold() and row["slide"] == slide
+    ]
+    if len(matches) != 1:
+        raise ValueError("Select an exact deck filename and one visible slide number.")
+    image = base64.b64decode(library["images"][matches[0]["image"]], validate=True)
+    if image[:4] != b"RIFF" or image[8:12] != b"WEBP":
+        raise ValueError("Expected a packaged WebP slide image.")
+    with tempfile.NamedTemporaryFile(
+        dir=source.parent, prefix=f"slide-{slide}-", suffix=".webp", delete=False
+    ) as f:
+        f.write(image)
+    return Path(f.name)
+
+
+def evaluate_search(source, cases):
+    """Check the offline keyword baseline on labeled, unpinned questions."""
+    from slide_core import parse_question, rank_slides
+
+    slides = read_library(source)["slides"]
+    ranks = []
+    with cases.open(newline="", encoding="utf-8-sig") as f:
+        for line, case in enumerate(csv.DictReader(f), 2):
+            question = (case.get("question") or "").strip()
+            deck = (case.get("expected_deck") or "").strip().casefold()
+            numbers = (case.get("expected_slides") or "").strip()
+            if (
+                not question
+                or not deck
+                or not re.fullmatch(r"\d+(?:[ ,|;]+\d+)*", numbers)
+            ):
+                raise ValueError(
+                    f"Row {line} needs question, expected_deck and expected_slides."
+                )
+            expected = {int(n) for n in re.findall(r"\d+", numbers)}
+            immediate, selected, pins = parse_question(question, slides, False)
+            if immediate or pins:
+                raise ValueError(f"Row {line} must be an unpinned search question.")
+            ranked = rank_slides(
+                [s for s in slides if not selected or s["deck"] == selected], question
+            )
+            positions = {
+                r["slide"]: i
+                for i, r in enumerate(ranked, 1)
+                if r["deck"].casefold() == deck
+            }
+            rank = (
+                max(positions[n] for n in expected)
+                if expected <= positions.keys()
+                else None
+            )
+            ranks.append(rank)
+            print(f"Row {line} · all required slides by rank {rank or 'missing'}")
+    if not ranks:
+        raise ValueError("Include at least one labeled search question.")
+    for k in (1, 3, 5):
+        hits = sum(r is not None and r <= k for r in ranks)
+        print(f"Keyword search · all required slides in top {k} · {hits}/{len(ranks)}")
+    return ranks
+
+
+def refresh(source):
+    data = snapshot_literal(source)
     code = function_code(data)
     output = source.with_suffix(".updated.py")
     with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as f:
@@ -167,7 +244,67 @@ def main():
         type=Path,
         help="Rebuild only the Function code around an existing Slide Pilot .py or .json snapshot.",
     )
+    parser.add_argument(
+        "--extract",
+        type=Path,
+        help="Export one stored image from a .py or .json for a direct chat comparison.",
+    )
+    parser.add_argument(
+        "--deck", help="Exact filename for --extract, including the extension."
+    )
+    parser.add_argument(
+        "--slide", type=int, help="Original slide number for --extract."
+    )
+    parser.add_argument(
+        "--evaluate",
+        type=Path,
+        help="Measure offline keyword search against a packaged .py or .json.",
+    )
+    parser.add_argument(
+        "--cases",
+        type=Path,
+        help="CSV with question, expected_deck and expected_slides.",
+    )
     args = parser.parse_args()
+    if args.evaluate or args.cases:
+        if (
+            not args.evaluate
+            or not args.cases
+            or any(
+                (
+                    args.sample,
+                    args.hybrid,
+                    args.refresh,
+                    args.name,
+                    args.id,
+                    args.extract,
+                    args.deck,
+                    args.slide is not None,
+                )
+            )
+        ):
+            parser.error("Use --evaluate PACKAGE --cases CSV together.")
+        evaluate_search(args.evaluate, args.cases)
+        return
+    if args.extract or args.deck is not None or args.slide is not None:
+        if (
+            args.refresh
+            or args.sample
+            or args.hybrid
+            or args.id
+            or args.name
+            or not args.extract
+            or not args.deck
+            or not args.slide
+            or args.slide < 1
+        ):
+            parser.error(
+                "Use --extract PACKAGE --deck FILENAME --slide NUMBER together."
+            )
+        print(
+            f"Saved the stored image to {extract_slide(args.extract, args.deck, args.slide)}. Keep this file private."
+        )
+        return
     if args.refresh:
         if args.sample or args.hybrid or args.id or args.name:
             parser.error("Use --refresh by itself with a packaged Function file.")

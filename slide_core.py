@@ -8,8 +8,6 @@ import sqlite3
 import struct
 from collections import Counter, defaultdict
 
-from PIL import Image
-
 STOP = set(
     "a an at is in it as of to on the what which how this that show shows does are were about please slide slides where from with into for and can who explain between there have diagram image describe".split()
 )
@@ -28,6 +26,8 @@ def cosine(a, b):
 
 
 def image_url(image, limit):
+    from PIL import Image
+
     im = image.convert("RGB")
     im.thumbnail((limit, limit), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
@@ -35,8 +35,24 @@ def image_url(image, limit):
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
+def identifiers(text):
+    """Treat an alphanumeric label like AB-123 and AB123 as the same search term."""
+    return {
+        name.casefold() + digits
+        for name, digits in re.findall(
+            r"(?<!\w)([A-Za-z]{1,12})[-_\u2010-\u2014]?(\d{2,12})(?!\w)", text
+        )
+    }
+
+
 def rank_slides(rows, question, q=None, read_vector=None):
     hits = defaultdict(dict)
+    codes = identifiers(question)
+    if codes:
+        for i, row in enumerate(rows):
+            matched = codes.intersection(identifiers(row["text"]))
+            if matched:
+                hits[i]["identifier"] = len(matched)
     with sqlite3.connect(":memory:") as db:
         db.execute("CREATE VIRTUAL TABLE corpus USING fts5(text)")
         db.executemany(
@@ -56,13 +72,14 @@ def rank_slides(rows, question, q=None, read_vector=None):
             if "image_vector" in r:
                 hits[i]["image"] = cosine(q, read_vector(r["image_vector"]))
     # Equal scores share the same rank. No lexical contribution for nonmatches.
-    for channel in ("bm25", "text", "image"):
+    for channel in ("bm25", "text", "image", "identifier"):
         order = sorted(
             (i for i in hits if channel in hits[i]), key=lambda i: -hits[i][channel]
         )
         for pos, i in enumerate(order, 1):
             if pos == 1 or hits[i][channel] != hits[order[pos - 2]][channel]:
                 channel_rank = pos
+            hits[i][channel + "_rank"] = channel_rank
             hits[i]["rrf"] = hits[i].get("rrf", 0) + 1 / (20 + channel_rank)
     return [
         {**rows[i], "scores": hits[i]}
@@ -159,7 +176,7 @@ def diagram_report(row, question):
 
 def prepare_views(im, row, question, mode="detail", box=None):
     if mode == "full":
-        return [("full resolution", image_url(im, 2400))]
+        return [("full resolution", image_url(im, max(im.size)))]
     result = [("overview", image_url(im, 1200))]
     if mode == "zoom":
         # Use original pixels and a shared central strip to preserve continuity.
@@ -314,6 +331,11 @@ def question_parts(question, selected, chosen):
 
 def validate_answer(answer, selected):
     marker = answer.lstrip("*#` ").upper()
+    if marker.startswith("NEED_MORE"):
+        return (
+            "unsupported",
+            "This slide does not provide sufficient evidence to answer.",
+        )
     if marker.startswith("NEEDS_CONTEXT"):
         return (
             "unsupported",
