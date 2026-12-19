@@ -396,6 +396,76 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
         with self.decode_image(whole) as im:
             self.assertEqual(im.size, (4800, 2400))
 
+    async def test_whole_page_rejection_only_reduces_the_current_retry(self):
+        self.folder()
+        self.provider.side_effect = [
+            self.tool({"resolution": 2400}),
+            self.reply("PARTIAL_ANSWER\nDETAIL\nRed [S1]."),
+            NS(status_code=400, body=b"unknown error SECRET"),
+            self.reply("Resolved at intermediate size [S1]."),
+            self.tool({}),
+            self.reply("NEED_MORE\nDETAIL\nToo fine."),
+            self.reply("Full size works [S1]."),
+        ]
+        result = await self.ask()
+        self.assertIn("Resolved at intermediate size", result)
+        self.assertIn("Retrying the same whole page at up to 3200px", result)
+        self.assertNotIn("SECRET", result)
+        self.assertIn("Full size works", await self.ask())
+        self.assertEqual(self.reader.valves.VISION_MAX_IMAGE_EDGE, 4800)
+        self.assertEqual(self.provider.await_count, 7)
+        for turn, edge in [(1, 2400), (2, 4800), (3, 3200), (5, 2400), (6, 4800)]:
+            (image,) = self.sent_images(turn)
+            with self.decode_image(image) as im:
+                self.assertEqual(im.size, (edge, edge // 2))
+            payload = self.provider.await_args_list[turn].args[1]
+            self.assertEqual(payload["reasoning_effort"], "xhigh")
+            self.assertNotIn("max_tokens", payload)
+
+    async def test_rejection_respects_remaining_reads_and_preserves_partial(self):
+        for status, reason, limit, expected in [
+            (401, b"secret", 2, 3),
+            (429, b"secret", 2, 3),
+            (400, b"xhigh unsupported", 2, 3),
+            (400, b"content policy", 2, 3),
+            (400, b"unrecognized", 1, 3),
+            (422, b"unrecognized", 2, 4),
+            (413, b"secret", 2, 4),
+            (400, b"image too large", 2, 4),
+        ]:
+            self.reader.valves.HIGH_DETAIL_RETRIES = limit
+            self.provider.reset_mock()
+            self.provider.side_effect = [
+                self.tool({}),
+                self.reply("PARTIAL_ANSWER\nDETAIL\nStill supported [S1]."),
+                NS(status_code=status, body=reason),
+                NS(status_code=400, body=b"secret"),
+            ]
+            with patch.object(self.m, "source_image", return_value="image") as render:
+                result = await self.ask()
+                self.assertIn("Still supported", result)
+                self.assertNotIn("secret", result)
+                self.assertEqual(self.provider.await_count, expected)
+                self.assertEqual(
+                    [c.args[3] for c in render.call_args_list],
+                    [2400, 4800, 3200][: expected - 1],
+                )
+
+    async def test_shared_image_cap_applies_to_initial_read_overview_and_zoom(self):
+        self.reader.valves.VISION_MAX_IMAGE_EDGE = 1600
+        self.provider.side_effect = [
+            self.tool({"resolution": 4800, "region": [0, 0, 0.4, 0.8]}),
+            self.reply("NEED_MORE\nDETAIL OVERLAP\nThe right side is cut off."),
+            self.reply("Both sides [S1]."),
+        ]
+        result = await self.ask()
+        self.assertIn("up to 1600px each", result)
+        self.assertEqual(len(self.sent_images(1)), 2)
+        self.assertEqual(len(self.sent_images(2)), 3)
+        for url in self.sent_images(1) + self.sent_images(2):
+            with self.decode_image(url) as im:
+                self.assertLessEqual(max(im.size), 1601)
+
     async def test_initial_native_crop_and_portrait_overlap(self):
         self.provider.side_effect = [
             self.tool({"region": [0, 0, 0.4, 1], "resolution": 1600}),
@@ -406,7 +476,13 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent_images()[1], self.sent_images(-2)[1])
         im = Image.new("RGB", (80, 160), "red")
         review = pipe.SourceReview(
-            None, None, None, None, pipe.image_url(im, 160), pipe.RenderRequest(), None
+            None,
+            None,
+            pipe.Pipe.Valves(),
+            None,
+            pipe.image_url(im, 160),
+            pipe.RenderRequest(),
+            None,
         )
         review.render = AsyncMock(return_value="image")
         label, views = await review.prepare(None, True)

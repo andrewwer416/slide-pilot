@@ -1,4 +1,4 @@
-# Slide Pilot 3.1.2 for Open WebUI
+# Slide Pilot 3.1.3 for Open WebUI
 
 Slide Pilot exposes one chat model. Inkling reads the selected text first and calls `render_slide_region` when it needs visual evidence. An ordinary title lookup can finish without rendering a single image. Search still uses Nemotron text and image embeddings when enabled.
 
@@ -131,13 +131,19 @@ The reader receives up to 8,000 characters of text and OCR per selected page. It
 
 PDFium draws the region directly from the page, preserving vector detail and avoiding a full high-resolution page allocation for a small selection. Each image is limited to approximately 16 megapixels. A low-resolution embedded screenshot and provider-side image scaling can still limit accuracy. Gateways that reject native tool fields can use the validated JSON request fallback. Vision calls receive the question and images separately from the tool conversation.
 
+### When a larger whole page is rejected
+
+Keep `VISION_MAX_IMAGE_EDGE=4800` for the full resolution range. This shared Valve applies to every PDF render, including the first read, overviews, close-ups and High retries. It controls the maximum long edge of each individual image. Reduce it only for a known provider limit. `VISION_MAX_TOKENS` controls output tokens separately. A value of `0` omits that parameter from the Pipe's request.
+
+For example, High may read a 2,400-pixel page, get a partial answer and request a 4,800-pixel whole page. If the provider rejects that larger input and a detail pass remains, Slide Pilot tries the same page at 3,200 pixels. This uses the remaining High time and detail budget. The next slide or question can use the full resolution again. The effort summary shows both attempts. A generic HTTP 400 or 422 does not identify the provider's exact limit. If the smaller request also fails, check the provider's validation error before changing the model settings.
+
 High can request up to `HIGH_DETAIL_RETRIES` additional visual reads per single slide (default 2) within the existing shared deadline. A failed closer read preserves partial findings. The renderer is an internal tool of the Pipe. No MCP client or user tool installation is required.
 
 ### When Inkling sends invalid render arguments
 
 If Inkling requests `render_slide_region` with invalid arguments, the Pipe discards the entire proposed view and uses a 2,400-pixel whole-page render of the selected slide or pair. The effort summary shows **full-page fallback** and a short reason such as **invalid region bounds**. This also handles multiple calls to the same render tool in one response. High can still request closer views within the original time budget. Unknown tools remain blocked. Slide Pilot never accepts a file path, page number or source override from the render tool.
 
-If you see **Invalid slide render request. Only the selected pages can be inspected.**, update the chat Pipe to 3.1.2 using the [code-only command](#updates-and-large-file-limits). Existing folder libraries need no changes.
+If you see **Invalid slide render request. Only the selected pages can be inspected.**, update the chat Pipe to 3.1.2 or newer using the [code-only command](#updates-and-large-file-limits). Existing folder libraries need no changes.
 
 ### When a close-up cuts off evidence
 

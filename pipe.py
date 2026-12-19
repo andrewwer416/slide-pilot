@@ -1,7 +1,7 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 3.1.2
+version: 3.1.3
 """
 
 import asyncio
@@ -486,6 +486,10 @@ class VisionFailure(ValueError):
     """Only static, user-safe explanations belong in a chat response."""
 
 
+class VisionInputRejected(VisionFailure):
+    """A smaller image may help if this same page was previously accepted."""
+
+
 class InvalidRenderArguments(VisionFailure):
     """The reader requested pixels, but its suggested view must be discarded."""
 
@@ -536,6 +540,8 @@ def provider_failure(status, detail):
         503: "The vision service is unavailable.",
         504: "The gateway timed out waiting for the vision service.",
     }
+    if status == 413:
+        return VisionInputRejected(prefix + reasons[status])
     if status in reasons:
         return VisionFailure(prefix + reasons[status])
     text = str(detail)[:4096].casefold()
@@ -545,7 +551,7 @@ def provider_failure(status, detail):
         r"context[_ ]length|context window|maximum context|too many tokens|input length",
         text,
     ):
-        return VisionFailure(
+        return VisionInputRejected(
             prefix
             + "Context limit exceeded. Try a single slide and a shorter question."
         )
@@ -555,6 +561,13 @@ def provider_failure(status, detail):
     ):
         return VisionFailure(
             prefix + "Image count limit exceeded. Ask about a single slide."
+        )
+    if re.search(
+        r"maximum image (?:width|height|size)|max[_ ]pixels|too many pixels|image (?:is )?too large|image dimensions exceed",
+        text,
+    ):
+        return VisionInputRejected(
+            prefix + "The provider reported an image size limit."
         )
     if re.search(
         r"image_url|image input|vision (?:is )?not supported|multimodal input|image format|invalid image",
@@ -570,9 +583,9 @@ def provider_failure(status, detail):
             + "The provider rejected the reasoning effort. Check the deployment's supported levels. If xhigh is unavailable, set HIGH_REASONING_EFFORT to high."
         )
     if status in (400, 422):
-        return VisionFailure(
+        return VisionInputRejected(
             prefix
-            + "The vision request was rejected. Check the provider's input limits and chat template.",
+            + "The provider rejected the vision request. The specific cause is unknown.",
         )
     return VisionFailure(
         prefix
@@ -599,6 +612,7 @@ async def vision_settings(request, valves):
         "Slide Pilot" + (" " + version[1] if version else ""),
         f"VISION_MAX_TOKENS={valves.VISION_MAX_TOKENS}"
         + (" (omitted)" if not valves.VISION_MAX_TOKENS else ""),
+        f"VISION_MAX_IMAGE_EDGE={valves.VISION_MAX_IMAGE_EDGE}px",
         f"HIGH_REASONING_EFFORT={valves.HIGH_REASONING_EFFORT}",
         f"HIGH_TIMEOUT_SECONDS={valves.HIGH_TIMEOUT_SECONDS}",
         f"HIGH_MAX_SLIDES={valves.HIGH_MAX_SLIDES}",
@@ -921,7 +935,8 @@ async def rendered_view(snapshot, row, valves, pixels, region, deadline):
 
 async def render_slide_region(snapshot, rows, valves, action, timer, trace, deadline):
     region = action.region
-    pixels = action.resolution
+    pixels = min(action.resolution, valves.VISION_MAX_IMAGE_EDGE)
+    overview_pixels = min(2400, valves.VISION_MAX_IMAGE_EDGE) if region else pixels
     label = " and ".join(str(r["slide"]) for r in rows)
     view = f"overview + region {percent_bounds(region)}%" if region else "full page"
     timer.stage = f"Rendering slide {label} · {view} · {pixels}px"
@@ -929,9 +944,7 @@ async def render_slide_region(snapshot, rows, valves, action, timer, trace, dead
         f"Tool · `render_slide_region` · slide {label} · {view} · up to {pixels}px"
     )
     images = [
-        await rendered_view(
-            snapshot, r, valves, 2400 if region else pixels, None, deadline
-        )
+        await rendered_view(snapshot, r, valves, overview_pixels, None, deadline)
         for r in rows
     ]
     if not region:
@@ -1591,7 +1604,11 @@ class SourceReview:
         self.valves = valves
         self.deadline = deadline
         self.overview = overview
-        self.full = not action.region and action.resolution == 4800
+        self.max_edge = valves.VISION_MAX_IMAGE_EDGE
+        self.first_edge = min(
+            2400 if action.region else action.resolution, self.max_edge
+        )
+        self.full = self.first_edge == self.max_edge
         self.previous = views[-1] if views else None
         self.seen = {tuple(percent_bounds(action.region))} if action.region else set()
         self.overlap_sent = False
@@ -1603,9 +1620,20 @@ class SourceReview:
 
     async def whole(self):
         if not self.full:
-            self.overview = await self.render(4800)
+            self.overview = await self.render(self.max_edge)
             self.full = True
         return self.overview
+
+    def reduce_whole(self):
+        """Keep resolution above the accepted first read. Never change shared Valves."""
+        if self.max_edge - self.first_edge < 256:
+            return False
+        if self.first_edge < 3200 < self.max_edge:
+            self.max_edge = 3200
+        else:
+            self.max_edge = (self.first_edge + self.max_edge) // 2
+        self.full = False
+        return True
 
     async def overlap(self):
         if self.overlap_sent:
@@ -1622,12 +1650,13 @@ class SourceReview:
             else [(0, 0, 100, 60), (0, 40, 100, 100)]
         )
         views = []
+        pixels = min(2880, self.max_edge)
         for box in bounds:
             region = [v / 100 for v in box]
-            views.append((list(box), await self.render(2880, region)))
+            views.append((list(box), await self.render(pixels, region)))
         axis = "left + right" if wide else "top + bottom"
         return (
-            f"`render_slide_region` · full coverage · {axis} · 20% overlap · up to 2880px each",
+            f"`render_slide_region` · full coverage · {axis} · 20% overlap · up to {pixels}px each",
             views,
         )
 
@@ -1647,18 +1676,22 @@ class SourceReview:
         if not box:
             if self.full or (self.previous and not self.overlap_sent):
                 return await self.overlap()
-            return "`render_slide_region` · whole source page · up to 4800px", [
-                (None, await self.whole())
-            ]
+            return (
+                f"`render_slide_region` · whole source page · up to {self.max_edge}px",
+                [(None, await self.whole())],
+            )
         self.seen.add(tuple(bounds))
 
-        current = (bounds, await self.render(2400, region))
-        label = f"`render_slide_region` · source region {bounds}% · up to 2400px"
+        pixels = min(2400, self.max_edge)
+        current = (bounds, await self.render(pixels, region))
+        label = f"`render_slide_region` · source region {bounds}% · up to {pixels}px"
         views = [current]
         if self.previous:
             await self.whole()
             views.insert(0, self.previous)
-            label += f" · retained {self.previous[0]}% · whole page up to 4800px"
+            label += (
+                f" · retained {self.previous[0]}% · whole page up to {self.max_edge}px"
+            )
         self.previous = current
         return label, views
 
@@ -1757,7 +1790,7 @@ async def inspect_details(
                 ):
                     raise
                 trace.append(f"{prefix} · {exc}")
-                prefix = f"Slide {row['slide']} · detail {attempt} · single whole page · up to 4800px"
+                prefix = f"Slide {row['slide']} · detail {attempt} · single whole page · up to {review.max_edge}px"
                 timer.stage = prefix + " · High"
                 parts = detail_parts(
                     question, None, [(None, await review.whole())], can_retry
@@ -1765,6 +1798,18 @@ async def inspect_details(
                 reply = await read_detail(request, user, valves, parts, deadline)
         except (SourceError, VisionFailure) as exc:
             trace.append(f"{prefix} · {now() - start:.1f}s · {exc}")
+            if (
+                review
+                and can_retry
+                and isinstance(exc, VisionInputRejected)
+                and len(views) == 1
+                and views[0][0] is None
+                and review.reduce_whole()
+            ):
+                trace.append(
+                    f"Retrying the same whole page at up to {review.max_edge}px."
+                )
+                continue
             if native and (
                 "HTTP 413" in str(exc) or "Context limit exceeded" in str(exc)
             ):
@@ -2013,6 +2058,12 @@ class Pipe:
             default=0,
             ge=0,
             description="Maximum completion tokens requested per vision call, including reasoning where applicable. Zero leaves the limit to the provider.",
+        )
+        VISION_MAX_IMAGE_EDGE: int = Field(
+            default=4800,
+            ge=1024,
+            le=4800,
+            description="Maximum long edge in pixels for each PDF render, including High retries. Keep 4800 for full detail unless the provider has a known smaller limit.",
         )
         HIGH_REASONING_EFFORT: Literal["xhigh", "high"] = Field(
             default="xhigh",

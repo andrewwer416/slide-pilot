@@ -167,6 +167,7 @@ class StandalonePipe(unittest.TestCase):
             out = ask(self.admin)
             lookup.assert_awaited_once_with("PRIVATE_ID")
             self.assertIn("VISION_MAX_TOKENS=50000", out)
+            self.assertIn("VISION_MAX_IMAGE_EDGE=4800px", out)
             self.assertIn("max_tokens=2048", out)
             self.assertIn("max_completion_tokens=4096", out)
             self.assertIn("stop", out)
@@ -206,6 +207,7 @@ class StandalonePipe(unittest.TestCase):
                 "ALLOWED_USERS",
                 "VISION_MODEL",
                 "VISION_MAX_TOKENS",
+                "VISION_MAX_IMAGE_EDGE",
                 "EMBED_MODEL",
                 "DOCUMENT_TOOLS",
                 "LIBRARY_DIR",
@@ -277,7 +279,7 @@ class StandalonePipe(unittest.TestCase):
         self.assertNotIn("diagram", row)
         self.assertNotIn("boxes", row)
         code = (self.root / "demo.py").read_text()
-        self.assertIn("version: 3.1.2", code)
+        self.assertIn("version: 3.1.3", code)
         for legacy in [
             "zoom_slide",
             "AUTO_ZOOM",
