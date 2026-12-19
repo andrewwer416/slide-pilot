@@ -27,9 +27,7 @@ def snapshot(root):
         "vectors": {},
     }
     for row in index["slides"]:
-        item = {k: row[k] for k in ("deck", "slide", "text", "boxes", "revision")}
-        if "diagram" in row:
-            item["diagram"] = row["diagram"]
+        item = {k: row[k] for k in ("deck", "slide", "text", "revision")}
         image_id = f"{row['revision']}-{row['slide']}"
         if image_id not in result["images"]:
             with Image.open(root / row["path"]) as im:

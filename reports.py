@@ -49,11 +49,10 @@ def save_report(result, selected):
             if result["status"] == "preview"
             else "<h2>Images sent to Inkling</h2>"
         )
-    for i, group in enumerate(selected):
+    for i, url in enumerate(selected):
         c = candidates[i]
         body += f"<article><b>[S{i + 1}] {escape(c['deck'])} · Slide {c['slide']} · {c['revision'][:10]}</b><section>"
-        for label, url in group:
-            body += f'<figure><small>{escape(label)}</small><img alt="Slide evidence" src="{url}"></figure>'
+        body += f'<figure><img alt="Slide evidence" src="{url}"></figure>'
         body += "</section></article>"
     if candidates:
         body += "<h2>Retrieval results</h2><article><table><tr><th>#</th><th>Source</th><th>BM25</th><th>Text</th><th>Image</th><th>Fusion</th></tr>"

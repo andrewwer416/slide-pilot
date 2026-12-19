@@ -1,44 +1,52 @@
-# Slide Pilot for Open WebUI
+# Slide Pilot 2.0 for Open WebUI
 
-Slide Pilot appears in your existing Open WebUI model picker as a [Pipe Function](https://docs.openwebui.com/reference/plugins/functions/). It uses a vision model already connected to that server, such as Inkling 2 Mini. One JSON file contains the Python Function and a snapshot of the slides. No separate Slide Pilot server, UI, port or model weights are needed.
+Slide Pilot adds one [Pipe Function](https://docs.openwebui.com/reference/plugins/functions/) to your existing model picker. It searches packaged PowerPoints and PDFs and sends complete slide images to the vision model already connected to Open WebUI. One Function holds the library and all three effort levels. You can run it without a separate Slide Pilot server.
 
-## Choose how much reasoning to use
+## Choose an effort level
 
-Select Slide Pilot alone in the chat. In [Open WebUI's chat Valves](https://docs.openwebui.com/features/extensibility/plugin/functions/pipe/), set **Effort**. The setting belongs to the current user. The server must allow chat Valves for the button to appear. Anyone with Slide Pilot access can also use a prefix for one message, even if the button is hidden.
+Select **Slide Pilot** alone. Click the [Valves button beside the plus sign](docs/selector.png) in the message box. Choose **Effort** and **Save**. Open WebUI remembers the selection for your account. To change it for just one question, begin your message with `Low:`, `Medium:` or `High:`.
 
-| Setting | Try it once | Requested `reasoning_effort` | Vision time budget |
+![Open WebUI Valves dialog showing the Effort dropdown](docs/effort.png)
+
+| Effort | Good for | Vision budget | Automatic reading |
 |---|---|---|---|
-| Low | `Low: What is the title of slide 2 in routing.pptx?` | `low` | 30 seconds |
-| Medium | `Medium: What is the receiving process at Canyon depot?` | `medium` | 3 minutes |
-| High (default) | `High: Where does Saffron route a label mismatch at Canyon depot?` | `xhigh` | 15 minutes shared across candidates |
+| Low | A title or a simple lookup | 30 seconds | First result |
+| Medium | A closer read of a single slide | 3 minutes | First result |
+| High (default) | Dense diagrams or an uncertain match | 15 minutes total | Up to three results, one at a time |
 
-All three send the complete stored render with no zoom instructions or tool schema. The request uses the same registered **VISION_MODEL**. The effort field cannot change a smaller deployment into another model. Choose the model ID matching the successful direct chat. If the endpoint accepts `high` instead of `xhigh`, set **HIGH_REASONING_EFFORT** to `high`. The endpoint must support the requested parameter. Open WebUI, a proxy or the provider may impose its own timeouts or token limits.
+High ranks the slides once. It checks the next result when the model signals insufficient evidence or reports a recognized visibility problem. It stops on an answer, provider error or timeout. A confident mistake can still stop the search early. Pinning one or two slides skips retrieval and keeps the model on those slides at every effort level.
 
-**High** ranks slides once and reads one candidate at a time. By default it can check up to three. It moves on when the model signals insufficient evidence or reports a recognized visibility problem. It stops on an answer, an error or the shared deadline. **HIGH_MAX_SLIDES** allows one through five and **HIGH_TIMEOUT_SECONDS** controls the overall High vision budget. A confident but incorrect answer can still stop the search. High considers candidates independently. For a comparison that needs both sources in one prompt, pin both slides and leave **SINGLE_IMAGE** off.
+One line shows the current step and total elapsed minutes and seconds. It updates each second, keeps counting across candidates and disappears when the answer arrives. Expand the effort and duration below the answer for retrieval details. Live updates require an Open WebUI event connection.
 
-**Search without answering.** Send `Search: Where does Saffron route a label mismatch at Canyon depot?` to see up to five candidates, text excerpts and each retrieval channel's rank. Rank 1 is the best match for that channel. These are rankings, not confidence estimates. The command can call the query embedder once. It sends no slide to the vision model. `List decks` reports whether the package includes image vectors.
+![Timer during the second candidate in a simulated Open WebUI chat](docs/timer.png)
 
-**Isolate a reading failure.** Send `High: In routing.pptx slide 2, where does Saffron route a label mismatch?`. A pinned slide skips search and stays fixed, even if the model abstains. In a single-slide read Slide Pilot appends the source itself. For a two-slide answer the model must cite valid source IDs. The inspection details report the candidate order, requested effort and elapsed time. They do not expose private model reasoning.
+If the Valves button is missing, check [Allow Chat Controls and Allow Chat Valves](https://docs.openwebui.com/features/authentication-access/rbac/permissions/) with the administrator. The [custom model controls menu and slider](https://docs.openwebui.com/features/models/) require a server-managed provider model. Slide Pilot uses [UserValves](https://docs.openwebui.com/reference/plugins/arguments-and-valves/) so users can share one Pipe and one copy of the slides.
 
-## Update an existing Slide Pilot Function
+## Upgrade from 1.5 or 1.6
 
-If you already have a 1.5.x or 1.6.x package and your slides have not changed, update `package_model.py`, `pipe.py` and `slide_core.py` together. Run the following from the project directory, substituting your actual package filename.
+For unchanged slides, use the 2.0 versions of `package_model.py`, `pipe.py` and `slide_core.py` together. Run the following with the path to your existing package. A packaged `.json` works too.
 
 ```sh
 python3 package_model.py --refresh data/packages/slide_pilot_vision.py
 ```
 
-This uses only the Python standard library. It reuses the exact slide snapshot and vectors without contacting either model or starting Docker. The existing package stays unchanged. In **Admin Panel → Functions**, disable the existing Function, replace its code with the contents of `data/packages/slide_pilot_vision.updated.py`, save, check Valves and access, and enable it. Keep both files private. Reimporting the old JSON would restore the old code.
+1. Keep your original file as a backup. The command writes `data/packages/slide_pilot_vision.updated.py` alongside it using only the Python standard library. It reuses the exact snapshot, so large files remain large. It makes no model calls.
+2. In **Admin Panel → Functions**, disable the existing Function, replace its contents with the generated `.updated.py` and save. Keep both files private. Reimporting the old JSON would restore the old code.
+3. Verify private access, `ALLOWED_USERS`, `VISION_MODEL` and `EMBED_MODEL`, then enable the Function. Keep the token and effort settings from your successful test. Start a new chat and send `Check vision settings` as an approved administrator. Look for **Slide Pilot 2.0.0**.
+4. Try your original question at High. For different slides, rerun your original packaging command with the same ID using the updated project files. The packager reuses cached renders and embeddings when inputs and settings match.
 
-For version 1.6.0 keep your access list and embedding ID. Check **VISION_MODEL** against the successful chat deployment. Set **TOP_SLIDES** to 1 and **VISION_MAX_TOKENS** to 0 to start with the provider's token defaults. An existing saved limit like 131072 will otherwise still be requested. Use `Check vision settings` as an approved administrator to verify the version. The 30-second zoom deadline only applies to the inspection and manual view commands.
+Version 2.0 removes the zoom and crop tools, connector guesses, manual view commands and their settings. Previous `TOP_SLIDES` and `SINGLE_IMAGE` values are ignored. To compare slides, ask for both by number. Old geometry in refreshed snapshots is ignored. New packages omit it.
 
-Before updating you can compare the exact packaged image with the image used in another approved chat. Substitute your original package path and deck name.
+## Questions to try
 
-```sh
-python3 package_model.py --extract data/packages/slide_pilot_vision.py --deck "YourDeck.pptx" --slide 2
-```
-
-This copies one stored lossless WebP into a new private file alongside the package. No code from the original Function runs. Use the same question in both chats. If the exported image is already missing content or connector detail, compare the render against a native PowerPoint export before changing retrieval.
+| Message | What it checks |
+|---|---|
+| `List decks` | Shows the available decks and whether hybrid search includes slide image vectors. Calls neither model. |
+| `Search: Where does Saffron route a label mismatch at Canyon depot?` | Shows up to five candidates and their keyword, identifier, text and image ranks where available. Uses at most one query embedding and no vision call. |
+| `High: Where does Saffron route a label mismatch at Canyon depot?` | Searches once and reads each candidate independently until the model answers or reaches the configured limit. |
+| `Low: In routing.pptx slide 2, what is the title?` | Reads the specified slide directly. |
+| `Compare the arrows on slides 2 and 3 in flows.pptx` | Sends two full slides together. The provider must accept two images. |
+| `Keywords: Where is Juniper?` | Skips the query embedding for this turn. |
 
 ## Try it with seven sample slides
 
@@ -51,64 +59,16 @@ This copies one stored lossless WebP into a new private file alongside the packa
 
 Tested on Open WebUI v0.13.4-slim using simulated upstream model responses. Other releases may change the UI or internal Python APIs. In that version the browser console sometimes reported `f.set is not a function` after a successful import. Reloading showed the saved Function.
 
-## Optional model-directed zoom
+## Vision settings and troubleshooting
 
-Use `Inspect: In routing.pptx slide 2, where does Saffron route a label mismatch?` to opt into the earlier zoom workflow. With **AUTO_ZOOM** enabled it starts with an overview and can request a crop. On a normal zoom the model sees both the overview and the latest crop. If it reports a cutoff, Slide Pilot can widen the rectangle from the original pixels. Normal Low, Medium and High questions bypass this loop.
-
-In `Inspect:` mode, **SINGLE_IMAGE** replaces the overview with the crop for endpoints accepting only one image. `Zoom:`, `Crop …:` and `Overview:` are single-call diagnostics. All of these modes use their own 30-second cap. The older **LOW_REASONING** Valve applies only to these modes.
-
-**What users see.** The [live status](docs/zoom-live.png) shows search, reading and each zoom in the current chat. Expand [Slide inspection details](docs/zoom-details.png) beneath the answer to see which regions the model inspected. The screenshots show a real Open WebUI session with a simulated provider. Slide Pilot runs the zoom tool inside the Pipe and reports it through [Open WebUI status events](https://docs.openwebui.com/features/extensibility/plugin/development/reserved-args/). It needs no additional Open WebUI Tool or MCP server. A client without a live event connection still receives the final inspection details.
-
-**Repackage changed slides.** Keep your working Dockerfile, `pilot.sh`, `.env`, `decks/` and `data/`. Rerun your existing packaging command with the **same ID**. For example, if your current ID is `slide_pilot_vision`, run the following.
+- `VISION_MODEL` selects the registered deployment. Low and Medium request `reasoning_effort=low` and `medium`. High requests `xhigh` by default. If your provider only accepts `high`, set `HIGH_REASONING_EFFORT` to `high`. All three levels use the same model.
+- `HIGH_MAX_SLIDES` accepts 1 through 5 and defaults to 3. `HIGH_TIMEOUT_SECONDS` defaults to 900, shared across candidates. An intervening proxy or the provider can end the request sooner.
+- `VISION_MAX_TOKENS=0` leaves the token budget to the provider. Open WebUI may retain older saved values. `Check vision settings` reports limits and conflicting model settings to approved administrators without printing prompts or credentials. A response with `finish_reason=length` indicates truncation. A response with `finish_reason=stop` and no final answer can also indicate a chat template or reasoning parser issue.
+- If search succeeds but the diagram remains unclear, try the same question on a pinned slide. To compare the packaged image with the original, use the command below. It copies the stored WebP into a new private file beside the package. Inspect it locally or in another approved vision chat.
 
 ```sh
-sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"
+python3 package_model.py --extract data/packages/slide_pilot_vision.py --deck "YourDeck.pptx" --slide 2
 ```
-
-The packager reuses cached renders and embeddings when the deck, settings and package ID are unchanged. Missing caches or changed inputs can require fresh provider calls. In **Admin Panel → Functions**, disable the existing Function, replace its code with the contents of `data/packages/slide_pilot_vision.py`, save, review Valves and private access, then enable it. Substitute your own ID in the filename. Start a new chat.
-
-### Verify visual tool use
-
-Use a real filename and slide number from `List decks`. Try `Inspect: In routing.pptx slide 2, use zoom_slide to enlarge the area around Saffron before answering. Where does a label mismatch go?` A pinned question bypasses search. Look for a zoom event and check the region in **Slide inspection details**. Keep the `Inspect:` prefix and remove the explicit zoom request to test tool selection.
-
-| What you see | What happened |
-|---|---|
-| Zoomed (native tool) | The provider returned a function call. The Pipe cropped the selected pixels and supplied them to the next vision request. |
-| Zoomed (JSON) | The model requested a crop through a structured reply. The Pipe used the same local crop operation. |
-| Widened view | A previous crop cut off relevant detail. The Pipe requested a larger area from the original slide. |
-| Single crop | The Pipe used an explicit rectangle, matched labels in the question or the central region. Check the bounds to see which parts of the slide were included. |
-| Checked overlapping views | The model reported unreadable detail without choosing a region. The Pipe tried one final read using overlapping halves. |
-| No zoom shown | The model answered or abstained without requesting a crop. Check **AUTO_ZOOM** if you expected one. |
-
-- **Cost.** The model can finish immediately or inspect up to **MAX_ZOOMS** regions (default 10). Each question has one initial vision call and up to ten follow-ups, including retries. Zoom does not repeat search. Older crops drop out of the image payload. A native batch can contain two rectangles, and a comparison can include two overviews, for up to four images per request.
-- **Time limit.** Each automatic crop and its vision call share a 30-second budget. Lower `VISION_TIMEOUT_SECONDS` to shorten it. An older value of 0 or over 30 uses 30 seconds. A timeout stops inspection. A full run can spend up to 5 minutes 30 seconds on vision calls. Loading, retrieval and network overhead are separate. The provider may continue processing after cancellation.
-- **Gateway compatibility.** The default **NATIVE_TOOLS** offers an OpenAI-compatible function. Disable it to request zoom through JSON from the start. If a provider rejects a tool format or returns an unclassified HTTP 400 or 422, the Pipe can retry in JSON mode and then without zoom instructions within the configured call limit. Known authentication, permission, filtering, image size and context errors stop immediately.
-- **Coordinates.** The model specifies `view` (`S1`, `S2` or an earlier `Z1`) and `box` (left, top, right, bottom, as percentages of that view). The inspection details always report percentages of the full slide. The Pipe rejects unknown views, out-of-bounds boxes, tiny or repeated crops, and arbitrary tool names. It accepts no paths, URLs or code.
-- **Limits.** Enlarging a crop can preserve detail lost in the overview. It cannot recover detail missing from the stored 2400-pixel render. A model can still select the wrong area or answer incorrectly without zooming. Verify important claims against the original. See [evaluation cases](EVALUATION.md).
-
-### Manual controls
-
-| Prompt | Effect |
-|---|---|
-| `Overview: In routing.pptx slide 2, where does Saffron route a label mismatch?` | One overview of the specified slide and one vision request. No search, extra crops, tool fields or zoom instructions. |
-| `Zoom: In routing.pptx slide 2, where does Saffron route a label mismatch?` | One request with a single focused crop in single-image mode. Otherwise sends an overview plus two overlapping halves together. |
-| `Crop 20,10,70,90: In routing.pptx slide 2, what is visible?` | One explicit crop in both modes. Supply left, top, right and bottom as whole percentages. |
-| `Keywords: At Canyon depot, where does Saffron route a label mismatch?` | Skips query embedding for a whole-slide read at the user's selected effort. |
-| `Show connections in routing.pptx slide 2 for Saffron` | Only this explicit diagnostic displays native PowerPoint connector candidates. It uses neither model. Geometry matches are partial and require verification. The bar classifier has been removed. |
-
-### If the title works but a harder question fails
-
-1. Check the installed version at the top of **Admin Panel → Functions → Slide Pilot → Edit**. A reasoning-only error without `finish_reason` suggests an older Function. Use the [code-only refresh](#update-an-existing-slide-pilot-function) above to keep the slide snapshot.
-2. Open **Functions → Slide Pilot → Valves**. The standalone client read `MAX_TOKENS` from its local `.env`. The imported Function uses **VISION_MAX_TOKENS** for each vision request, including zooms. New installations default to `0`, which omits the field. To compare with a direct API call that worked with `50000`, set the Valve to `50000` if this endpoint supports that budget. Save and reopen the Valves. A saved Valve survives Function edits and can overwrite a number added to the initial payload in `read_slides`.
-3. An allowlisted administrator can send **`Check vision settings`** in a fresh chat. It reports the loaded version, Function settings and the registered vision model's saved token limits. It flags stop, reasoning, template and system settings without printing their contents. The Pipe opens no slides and calls neither model for this command. It cannot see gateway limits or the final request on the wire.
-4. If a saved limit looks unexpected, inspect **Admin Panel → Settings → Models → the underlying vision model → Edit**. Review advanced and custom parameters with the server owner before changing shared settings. In a test on Open WebUI v0.13.4 with an OpenAI-compatible mock endpoint, an explicit `max_tokens=50000` took precedence over the same field saved on the model. A saved custom `max_completion_tokens=4096` caused the endpoint to receive `max_tokens=4096`. [Parameter translation depends on the connection and model ID](https://docs.openwebui.com/getting-started/quick-start/connect-a-provider/starting-with-openai-compatible/).
-5. Run `Overview: In YourDeck.pptx slide 2, <same question>` with the actual file and slide. The error's `requested max_tokens` is what Slide Pilot handed to Open WebUI. Completion and reasoning counts appear only when supplied by the provider.
-
-- **finish_reason=length** means the provider reported truncation. Try `16384` if the service supports it and the context has room for the images and answer. If the gateway rejects the larger request, lower the limit.
-- **finish_reason=stop** with no final text does not establish a token shortage. Check the provider's chat template, reasoning parser and stop settings. **LOW_REASONING** is off by default. Enable it only for a vision endpoint that accepts `reasoning_effort=low`.
-- In `Inspect:` mode with **AUTO_ZOOM** enabled, a reasoning-only response can trigger one concise retry without tools. If that response reports illegible details, the Function can use a remaining request for a crop. The Pipe keeps private reasoning out of the retry and the chat. `JSON zoom` in an error describes the request format. Look for `Zoomed (JSON)`, `Single crop` or `Checked overlapping views` to verify an actual crop. `Overview:`, `Zoom:` and `Crop …:` stay single-request checks.
-
-First compare a pinned `High:` read and the exported WebP in a known working chat. Compare the same question without pinning using `Search:` to diagnose candidate ranking. `Overview:` tests a smaller image with the separate inspection timeout and effort settings. Share only diagnostic fields when troubleshooting.
 
 ## Keep the slides private
 
@@ -120,7 +80,7 @@ First compare a pinned `High:` read and the exported WebP in a known working cha
 
 ## Package your own PowerPoints and PDFs
 
-On the preparation machine, keep your working Dockerfile, `pilot.sh` and local image. The new `package.sh` mounts the current Python files into the existing image. Set `SLIDE_PILOT_IMAGE` in your shell if its tag differs from `localhost/slide-pilot:latest`. Set `ENGINE=podman` if needed. See [build instructions](BUILD.md) for a fresh image, RHEL 9, a private redhat.repo and pip certificates.
+On the preparation machine, keep your working Dockerfile, `pilot.sh` and local image. The `package.sh` script mounts the current Python files into the existing image. Set `SLIDE_PILOT_IMAGE` in your shell if its tag differs from `localhost/slide-pilot:latest`. Set `ENGINE=podman` if needed. See [build instructions](BUILD.md) for a fresh image, RHEL 9, a private redhat.repo and pip certificates.
 
 1. Place only the intended, trusted `.pptx` and `.pdf` files directly in `decks/`. Wait for transfers to finish. The folder is scanned without subdirectories. Hidden PowerPoint slides are skipped.
 2. Run the following in the project directory, one build at a time per ID.
@@ -191,12 +151,12 @@ sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"
 1. Import `data/packages/slide_pilot_vision.json` using the access steps above. Your existing keyword model stays in place.
 2. Register the same embedding model in a server-managed [OpenAI-compatible connection](https://docs.openwebui.com/getting-started/quick-start/connect-a-provider/starting-with-openai-compatible/) in Open WebUI. Use the provider base ending in `/v1`. For vLLM v2 the Pipe derives the sibling `/v2/embed` URL on that connection and uses its credentials. A custom packaging `EMBED_URL` stays local and cannot reroute queries on the WebUI server. Verify that the WebUI server trusts the provider's CA.
 3. Set the Function's `EMBED_MODEL` to the registered model ID, including a WebUI connection prefix if applicable. Keep the vision model and allowlist configured. Grant approved users access to both models. No change to global Documents settings is needed.
-4. `List decks` confirms the package contains image vectors when hybrid search is enabled. It makes no embedding call. Ask an ordinary question **without a slide number**. Look for **Hybrid search used text and slide image vectors.** If the query call fails, the Pipe reports the fallback and uses keywords. A blank `EMBED_MODEL` always uses keywords.
+4. `List decks` confirms the package contains image vectors when hybrid search is enabled. It makes no embedding call. Ask an ordinary question **without a slide number**. Expand the effort summary below the answer and look for **Hybrid search used text and slide image vectors.** If the query call fails, the Pipe reports the fallback and uses keywords. A blank `EMBED_MODEL` always uses keywords.
 
 ## How it works and limits
 
-LibreOffice renders PowerPoints during packaging. Native text, OCR labels and coordinates, lossless WebP slide images and optional vectors are saved together. The generated Function combines [pipe.py](pipe.py) and [slide_core.py](slide_core.py) with a compressed data literal. Open WebUI needs Pillow with WebP support, SQLite FTS5 and the built-in Function APIs. There is no runtime PowerPoint conversion, OCR service or tool server.
+LibreOffice renders PowerPoints during packaging. Native text, OCR text, lossless WebP slide images and optional vectors are saved together. The generated Function combines [pipe.py](pipe.py) and [slide_core.py](slide_core.py) with a compressed data literal. Open WebUI needs Pillow with WebP support, SQLite FTS5 and the built-in Function APIs. There is no runtime PowerPoint conversion, OCR service or tool server.
 
-The Pipe uses the last user message. It searches with BM25 and optional vector similarity, then sends the highest-ranked slide by default. For Low, Medium and Inspect, `TOP_SLIDES` selects one or two slides with `SINGLE_IMAGE` off. Unpinned High uses its own candidate limit. Explicit slide numbers bypass search, including embeddings. To compare two slides, turn off `SINGLE_IMAGE` and try `Compare the arrows on slides 2 and 3 in flows.pptx`. A valid citation indicates which slide was supplied. Verify the answer against the original diagram.
+The Pipe uses the last user message. It combines BM25, identifier matches and optional text and image vector ranks. The vision model receives the complete stored image for each slide it reads. A provider may rescale it. A valid citation indicates which slide was supplied. Verify the answer against the original diagram.
 
 Start with a small collection. The full snapshot lives in Function source and is decoded in server memory. Large decks may hit browser, proxy, database or memory limits. For an unlabeled diagram or a keyword miss, ask by exact filename and slide number. If `List decks` works but visual reading fails, check the exact vision model ID, user access and multimodal input support. The existing server must be able to reach that model.

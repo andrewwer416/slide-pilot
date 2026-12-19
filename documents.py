@@ -5,15 +5,17 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
 
 import pypdfium2 as pdfium
 from PIL import Image
 
-import connectors
 import models
 
 DATA = Path(os.environ.get("SLIDE_DATA", "data")).resolve()
@@ -31,7 +33,19 @@ def write_json(path, obj):
 
 
 def visible_numbers(pptx):
-    return [n for n, _, _ in connectors.slides(pptx)]
+    """Preserve the order and original slide numbers when LibreOffice skips hidden slides."""
+    visible = []
+    with ZipFile(pptx) as z:
+        pres = ET.fromstring(z.read("ppt/presentation.xml"))
+        rels = ET.fromstring(z.read("ppt/_rels/presentation.xml.rels"))
+        targets = {r.attrib["Id"]: r.attrib["Target"] for r in rels}
+        for n, slide in enumerate(pres.findall("./{*}sldIdLst/{*}sldId"), 1):
+            rid = next(v for k, v in slide.attrib.items() if k.endswith("}id"))
+            path = posixpath.normpath(posixpath.join("ppt", targets[rid])).lstrip("/")
+            root = ET.fromstring(z.read(path))
+            if root.get("show", "1").lower() not in ("0", "false", "off"):
+                visible.append(n)
+    return visible
 
 
 def export(source, tmp):
@@ -218,19 +232,10 @@ def build(source, lexical=False, no_ocr=False):
     rows = []
     for file in files:
         rendered = pages(file, "" if no_ocr else os.getenv("OCR_LANG", "eng"))
-        diagrams = {}
-        if file.suffix.lower() == ".pptx":
-            # Reuse the stored renders, OCR and vectors. Geometry never enters either embedding.
-            native = {r["slide"]: r["native"] for r in rendered}
-            for number, root, dims in connectors.slides(file):
-                if number in native:
-                    diagrams[number] = connectors.trace(root, dims, native[number])
         for page in rendered:
             ocr_text = " ".join(w[0] for w in page["boxes"])
             text = f"{file.stem} | {page['native']} | {ocr_text}"
             row = {**page, "deck": file.name, "text": text}
-            if diagram := diagrams.get(page["slide"]):
-                row["diagram"] = diagram
             # Split dense input to avoid losing small labels on busy slides.
             if cfg:
                 row["vectors"] = [

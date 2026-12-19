@@ -1,4 +1,4 @@
-"""Hybrid slide retrieval, bounded region selection, grounded model requests."""
+"""Hybrid slide retrieval, full-slide evidence, grounded model requests."""
 
 import json
 import time
@@ -9,13 +9,10 @@ from PIL import Image
 import models
 from documents import DATA
 from slide_core import (
-    prepare_views,
+    full_slide,
     question_parts,
     rank_slides,
     validate_answer,
-)
-from slide_core import (
-    region as region,
 )
 
 
@@ -55,9 +52,9 @@ def search(question, deck=None, slides=None, lexical=False):
     return rank(rows, question, None if lexical else cfg)
 
 
-def views(row, question, mode, box=None):
+def read_image(row):
     with Image.open(DATA / row["path"]) as im:
-        return prepare_views(im, row, question, mode, box)
+        return full_slide(im)
 
 
 def interpret(question, selected, chosen):
@@ -70,32 +67,22 @@ def run(
     *,
     deck=None,
     slides=None,
-    mode="detail",
     top=2,
     lexical=False,
     read=True,
     preview=False,
-    box=None,
 ):
     if not question.strip() or len(question) > 4000:
         raise ValueError("Enter a question of 1–4000 characters")
-    if mode not in ("overview", "full", "detail") or top not in (1, 2):
-        raise ValueError("Choose overview, full or detail, and 1–2 slides")
+    if top not in (1, 2):
+        raise ValueError("Choose 1–2 slides")
     if slides and len(slides) > 2:
         raise ValueError("Pin at most two slides")
-    if box and (
-        mode != "detail"
-        or len(box) != 4
-        or not (0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1)
-    ):
-        raise ValueError(
-            "Specify --box left,top,right,bottom between 0 and 1 in detail mode"
-        )
     start = time.monotonic()
     ranked = search(question, deck, slides, lexical)
     found = time.monotonic()
     chosen = ranked[: len(slides) if slides else top]
-    selected = [views(r, question, mode, box) for r in chosen] if read else []
+    selected = [read_image(r) for r in chosen] if read else []
     sent = time.monotonic()
     status, answer, usage = "retrieved", "", {}
     if not ranked:
@@ -116,10 +103,10 @@ def run(
         "question": question,
         "status": status,
         "answer": answer,
-        "mode": mode,
+        "mode": "full",
         "retrieval": "pinned" if slides else ("lexical" if lexical else "hybrid"),
         "candidates": candidates,
-        "input_views": [[label for label, _ in group] for group in selected],
+        "input_views": ["full" for _ in selected],
         "ms": {
             "search": round(1000 * (found - start)),
             "prepare": round(1000 * (sent - found)),

@@ -27,7 +27,6 @@ def example(lexical):
             r, selected = run(
                 "Which box does the arrow point TO? Return only the destination label followed by its slide citation.",
                 slides=[n],
-                mode="overview",
                 **opts,
             )
             path = save_report(r, selected)
@@ -90,14 +89,6 @@ def main():
                 "--slides",
                 type=lambda x: [int(n) for n in x.split(",")],
                 help="Pin one or two numbers, e.g. 2,3",
-            )
-            sub.add_argument(
-                "--box",
-                type=lambda x: [float(n) for n in x.split(",")],
-                help="Manual crop x1,y1,x2,y2 normalized to [0,1]",
-            )
-            sub.add_argument(
-                "--mode", choices=["overview", "detail", "full"], default="detail"
             )
             sub.add_argument("--top", type=int, choices=[1, 2], default=2)
     check = commands.add_parser("check", help="Run after indexing examples/flows.pptx")

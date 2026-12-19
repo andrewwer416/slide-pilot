@@ -132,18 +132,19 @@ class Pilot(unittest.TestCase):
         )
         self.assertEqual(result["status"], "preview")
         self.assertEqual(result["candidates"][0]["slide"], 2)
-        self.assertEqual(len(selected[0]), 2)
+        self.assertEqual(len(selected), 1)
         self.assertFalse(self.calls)
         self.assertIn(
             "Prepared images", reports.save_report(result, selected).read_text()
         )
         row = engine.search("Canyon", lexical=True)[0]
         with Image.open(self.root / row["path"]) as im:
-            x1, y1, x2, y2 = engine.region(im, row["boxes"], result["question"])
-            self.assertLess(y1, 600)
-            self.assertGreater(y2, 870)
-            self.assertLess(x1, 1400)
-            self.assertGreater(x2, 1600)
+            with Image.open(
+                io.BytesIO(base64.b64decode(selected[0].split(",")[1]))
+            ) as received:
+                self.assertEqual(received.size, im.size)
+                self.assertEqual(received.tobytes(), im.tobytes())
+        self.assertNotIn("diagram", row)
 
     def test_protocol(self):
         self.assertEqual(models.embed("abc", "query"), [0, 1])
@@ -355,7 +356,7 @@ class Pilot(unittest.TestCase):
             with patch.object(models, "chat", return_value=(answer, {})):
                 self.assertEqual(engine.interpret("q", [[]], [{"slide": 1}])[0], status)
         with self.assertRaises(ValueError):
-            engine.run("x", box=[0, 0, 1.2, 1])
+            engine.run("x", top=3)
         with self.assertRaises(ValueError):
             engine.run("x", slides=[1, 2, 3])
 
@@ -379,13 +380,13 @@ class Pilot(unittest.TestCase):
         self.assertTrue(self.calls[0]["input"][0].startswith("passage: "))
         slides.example(False)
         result, views = engine.run("Compare Quartz and Archive")
-        self.assertEqual([len(x) for x in views], [2, 2])
+        self.assertEqual(len(views), 2)
         self.assertEqual(result["status"], "answered")
         self.assertEqual([r["slide"] for r in result["candidates"][:2]], [2, 3])
         result["question"] = "<script>alert(1)</script>"
         html = reports.save_report(result, views).read_text()
         self.assertNotIn("<script>", html)
-        self.assertEqual(html.count("data:image/png;base64,"), 4)
+        self.assertEqual(html.count("data:image/png;base64,"), 2)
         with patch.dict(os.environ, INDEX_TAG="new"):
             with self.assertRaises(ValueError):
                 engine.search("Quartz")

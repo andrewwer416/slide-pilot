@@ -13,7 +13,6 @@ services:
       - ./decks:/pilot/decks:ro,z
       - ./examples:/pilot/examples:ro,z
       - ./models.py:/pilot/models.py:ro,z
-      - ./connectors.py:/pilot/connectors.py:ro,z
       - ./documents.py:/pilot/documents.py:ro,z
       - ./pipe.py:/pilot/pipe.py:ro,z
       - ./slide_core.py:/pilot/slide_core.py:ro,z
