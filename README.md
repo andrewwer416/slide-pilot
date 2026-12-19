@@ -19,7 +19,15 @@ Ask the question normally. With **AUTO_ZOOM** enabled, the Pipe retrieves the sl
 
 **What users see.** The [live status](docs/zoom-live.png) shows search, reading and each zoom in the current chat. Expand [Slide inspection details](docs/zoom-details.png) beneath the answer to see which regions the model inspected. The screenshots show a real Open WebUI session with a simulated provider. Slide Pilot runs the zoom tool inside the Pipe and reports it through [Open WebUI status events](https://docs.openwebui.com/features/extensibility/plugin/development/reserved-args/). It needs no additional Open WebUI Tool or MCP server. A client without a live event connection still receives the final inspection details.
 
-**How to update.** Copy the updated packaging files into the project. Keep your working Dockerfile, `pilot.sh`, `.env`, `decks/` and `data/`. Rerun your existing packaging command with the **same ID**. For example, if your current ID is `slide_pilot_vision`, run the following.
+**Update just the Function.** If you already have a 1.5.0 package and your slides have not changed, update `package_model.py`, `pipe.py` and `slide_core.py` together. Run the following from the project directory, substituting your actual package filename.
+
+```sh
+python3 package_model.py --refresh data/packages/slide_pilot_vision.py
+```
+
+This uses only the Python standard library. It reuses the exact slide snapshot and vectors without contacting either model or starting Docker. The existing package stays unchanged. In **Admin Panel → Functions**, disable the existing Function, replace its code with the contents of `data/packages/slide_pilot_vision.updated.py`, save, check Valves and access, and enable it. Keep both files private. Reimporting the old JSON would restore the old code.
+
+**Repackage changed slides.** Keep your working Dockerfile, `pilot.sh`, `.env`, `decks/` and `data/`. Rerun your existing packaging command with the **same ID**. For example, if your current ID is `slide_pilot_vision`, run the following.
 
 ```sh
 sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"
@@ -39,7 +47,7 @@ Use a real filename and slide number from `List decks`. Try `In routing.pptx sli
 | No zoom shown | The model answered or abstained without requesting a crop. Check **AUTO_ZOOM** if you expected one. |
 
 - **Cost.** At most two crops, three vision requests and four images per request. Rejected requests count toward this limit. The Pipe never repeats embedding search during zoom. Disable **AUTO_ZOOM** for one vision call with an overview and an OCR-based crop when available.
-- **Gateway compatibility.** The default **NATIVE_TOOLS** offers an OpenAI-compatible function. On an HTTP 400 or 422 response to a request with the tool format, the Pipe can retry in JSON mode within the request budget. Set **NATIVE_TOOLS** off to start directly in JSON mode if your provider rejects or silently ignores tools. The model must be able to follow the selected format.
+- **Gateway compatibility.** The default **NATIVE_TOOLS** offers an OpenAI-compatible function. Disable it to request zoom through JSON from the start. If a provider rejects a tool format or returns an unclassified HTTP 400 or 422, the Pipe can retry in JSON mode and then without zoom instructions within the three-request limit. Known authentication, permission, filtering, image size and context errors stop immediately.
 - **Coordinates.** The model specifies `view` (`S1`, `S2` or an earlier `Z1`) and `box` (left, top, right, bottom, as percentages of that view). The inspection details always report percentages of the full slide. The Pipe rejects unknown views, out-of-bounds boxes, tiny or repeated crops, and arbitrary tool names. It accepts no paths, URLs or code.
 - **Limits.** Enlarging a crop can preserve detail lost in the overview. It cannot recover detail missing from the stored 2400-pixel render. A model can still select the wrong area or answer incorrectly without zooming. Verify important claims against the original. See [evaluation cases](EVALUATION.md).
 
@@ -47,9 +55,14 @@ Use a real filename and slide number from `List decks`. Try `In routing.pptx sli
 
 | Prompt | Effect |
 |---|---|
+| `Overview: In routing.pptx slide 2, where does Saffron route a label mismatch?` | One overview of the specified slide and one vision request. No search, extra crops, tool fields or zoom instructions. |
 | `Zoom: In routing.pptx slide 2, where does Saffron route a label mismatch?` | Forces an overview and two overlapping halves in one request on a single slide. Use a normal question for model-directed zoom. |
 | `Keywords: At Canyon depot, where does Saffron route a label mismatch?` | Skips the query embedding for this turn. Visual tools remain available. |
 | `Show connections in routing.pptx slide 2 for Saffron` | Only this explicit diagnostic displays native PowerPoint connector candidates. It uses neither model. Geometry matches are partial and require verification. The bar classifier has been removed. |
+
+### If the title works but a harder question fails
+
+Pin the **same slide** and use the **same question** with and without `Overview:`. Changing the question at the same time makes it harder to isolate the failure. If only the overview works, inspect which request failed and how many images were sent. If the overview fails too, focus on the vision response before adjusting retrieval. The error reports the request number, format, image count, HTTP status when available and a short explanation. A longer wait alone cannot identify a timeout. Share only the diagnostic line when troubleshooting, never private slides, tokens or gateway logs.
 
 ## Keep the slides private
 

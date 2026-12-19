@@ -166,6 +166,26 @@ class StandalonePipe(unittest.TestCase):
             module.select_views(snapshot, "unmatched", None, None, None, 1), ([], [])
         )
 
+    def test_refresh_from_py_or_json_preserves_only_the_snapshot(self):
+        self.build(True)
+        py = self.root / "demo.py"
+        expected = py.read_text()
+        py.write_text("raise RuntimeError('never execute old code')\n" + expected)
+        for source in [py, self.root / "demo.json"]:
+            original = source.read_bytes()
+            target = package_model.refresh(source)
+            self.assertEqual(target.read_text(), expected)
+            self.assertEqual(source.read_bytes(), original)
+        for invalid in [
+            'SNAPSHOT = "junk"',
+            expected + expected,
+            expected.replace('SNAPSHOT = "', 'SNAPSHOT = "!!!'),
+        ]:
+            py.write_text(invalid)
+            with self.assertRaises(ValueError):
+                package_model.refresh(py)
+            self.assertEqual(target.read_text(), expected)
+
     def ask_with_responses(
         self,
         replies,
@@ -200,6 +220,8 @@ class StandalonePipe(unittest.TestCase):
 
         def api_response(r):
             if isinstance(r, (Exception, SimpleNamespace)):
+                return r
+            if isinstance(r, dict) and ("choices" in r or "error" in r):
                 return r
             message = {"content": r} if isinstance(r, str) else r
             return {
@@ -353,6 +375,76 @@ class StandalonePipe(unittest.TestCase):
         )
         self.assertEqual(len(requests), 3)
         self.assertIn("unavailable zoom", result)
+
+    def test_bounded_plain_vision_retry_preserves_question_and_images(self):
+        reject = SimpleNamespace(status_code=400, body=b"bad request private-key")
+        for native in (True, False):
+            replies = [reject] * (2 if native else 1) + ["Recovered [S1]"]
+            out, requests, embeds = self.ask_with_responses(replies, native=native)
+            self.assertEqual(embeds, 1)
+            self.assertEqual(len(requests), len(replies))
+            self.assertIn("Recovered [S1]", out)
+            self.assertIn("HTTP 400", out)
+            self.assertNotIn("private-key", out)
+            self.assertEqual(self.pictures(requests[0]), self.pictures(requests[-1]))
+            self.assertIn("Where does Juniper lead?", str(requests[-1]))
+            self.assertNotIn("zoom_slide", str(requests[-1]))
+            self.assertNotIn("tools", requests[-1])
+        out, requests, _ = self.ask_with_responses([reject, reject, reject])
+        self.assertIn("Request 3 · plain vision", out)
+        self.assertIn("Request 2 · JSON zoom", out)
+        self.assertIn("Request 1 · native tools", out)
+        self.assertEqual(len(requests), 3)
+
+    def test_provider_errors_are_actionable_and_sanitized(self):
+        for reply, expected in [
+            (SimpleNamespace(status_code=401, body=b"secret"), "HTTP 401"),
+            (
+                SimpleNamespace(
+                    status_code=400, body=b"context_length_exceeded secret"
+                ),
+                "Context limit",
+            ),
+            (
+                SimpleNamespace(status_code=422, body=b"Too many images secret"),
+                "Image count limit",
+            ),
+            ({"error": {"code": 403, "message": "secret"}}, "HTTP 403"),
+            (
+                {
+                    "choices": [
+                        {"finish_reason": "length", "message": {"content": "secret"}}
+                    ]
+                },
+                "output limit",
+            ),
+            ({"choices": [{"finish_reason": "content_filter"}]}, "filtered"),
+            ({"content": None, "reasoning_content": "secret"}, "no final text"),
+            (TimeoutError("secret"), "timed out"),
+        ]:
+            with self.subTest(expected=expected):
+                out, requests, _ = self.ask_with_responses([reply], two=True)
+                self.assertEqual(len(requests), 1)
+                self.assertIn(expected, out)
+                self.assertIn("Request 1 · native tools · 2 images", out)
+                self.assertNotIn("secret", out)
+        out, requests, _ = self.ask_with_responses(
+            [{"error": {"message": "unexpected tool_choice secret"}}, "Recovered [S1]."]
+        )
+        self.assertIn("Recovered [S1]", out)
+        self.assertNotIn("secret", out)
+        self.assertEqual(len(requests), 2)
+
+    def test_overview_is_one_image_without_action_instructions(self):
+        out, requests, embeds = self.ask_with_responses(
+            [{"content": [{"type": "text", "text": "Label [S1]."}]}],
+            "Overview: In Quarterly.pptx slide 3, describe Archive.",
+        )
+        self.assertEqual((len(requests), embeds), (1, 0))
+        self.assertIn("Label [S1]", out)
+        self.assertNotIn("tools", requests[0])
+        self.assertNotIn("zoom_slide", str(requests[0]))
+        self.assertEqual(len(self.pictures(requests[0])), 1)
 
     def test_rejected_tool_calls_never_leave_the_selected_slides(self):
         for bad in [

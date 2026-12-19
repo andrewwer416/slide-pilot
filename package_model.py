@@ -5,18 +5,17 @@ import base64
 import io
 import json
 import re
+import tempfile
 import zipfile
 import zlib
 from pathlib import Path
-
-from PIL import Image
-
-import documents
 
 HERE = Path(__file__).resolve().parent
 
 
 def snapshot(root):
+    from PIL import Image
+
     index = json.loads((root / "index.json").read_bytes())
     config = index.get("config") or {}
     result = {
@@ -59,11 +58,7 @@ def snapshot(root):
     return result
 
 
-def export(root, target, name, identifier):
-    payload = json.dumps(
-        snapshot(root), separators=(",", ":"), allow_nan=False
-    ).encode()
-    data = base64.b64encode(zlib.compress(payload, 6)).decode()
+def function_code(data):
     template = (HERE / "pipe.py").read_text()
     # Inline the shared, reviewed Python source. Deck contents only enter a base64 literal.
     start = template.index("from slide_core import")
@@ -78,6 +73,58 @@ def export(root, target, name, identifier):
         raise ValueError("Missing snapshot placeholder")
     code = code.replace('SNAPSHOT = ""', f'SNAPSHOT = "{data}"')
     compile(code, "slide_pilot.py", "exec")
+    return code
+
+
+def refresh(source):
+    """Reuse only the data literal. Never run or import the old Function."""
+    if not source.is_file() or source.suffix not in (".py", ".json"):
+        raise ValueError("Select your existing data/packages/<id>.py or .json file.")
+    original = source.read_text(encoding="utf-8")
+    if source.suffix == ".json":
+        bundle = json.loads(original)
+        if not (
+            isinstance(bundle, list)
+            and len(bundle) == 1
+            and isinstance(bundle[0], dict)
+            and bundle[0].get("type") == "pipe"
+            and isinstance(bundle[0].get("content"), str)
+        ):
+            raise ValueError("Expected a single Slide Pilot Function package.")
+        original = bundle[0]["content"]
+    matches = re.findall(r'^SNAPSHOT = "([a-zA-Z0-9+/]+={0,2})"$', original, re.M)
+    if len(matches) != 1:
+        raise ValueError("Missing or ambiguous Slide Pilot snapshot.")
+    data = matches[0]
+    # Check the entire compressed stream without constructing the image index.
+    try:
+        check = zlib.decompressobj()
+        raw = base64.b64decode(data, validate=True)
+        for i in range(0, len(raw), 65536):
+            block = check.decompress(raw[i : i + 65536], 1048576)
+            if i == 0 and not block.startswith(b"{"):
+                raise ValueError
+            while check.unconsumed_tail:
+                check.decompress(check.unconsumed_tail, 1048576)
+        if not check.eof or check.unused_data:
+            raise ValueError
+    except (ValueError, zlib.error):
+        raise ValueError("Invalid Slide Pilot snapshot.") from None
+    code = function_code(data)
+    output = source.with_suffix(".updated.py")
+    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as f:
+        f.write(code.encode())
+    Path(f.name).replace(output)
+    return output
+
+
+def export(root, target, name, identifier):
+    import documents
+
+    payload = json.dumps(
+        snapshot(root), separators=(",", ":"), allow_nan=False
+    ).encode()
+    code = function_code(base64.b64encode(zlib.compress(payload, 6)).decode())
     obj = {
         "id": identifier,
         "name": name,
@@ -115,7 +162,22 @@ def main():
         "--id", help="Unique Function identifier, e.g. slide_pilot_finance"
     )
     parser.add_argument("--name", help="Display name in the model picker")
+    parser.add_argument(
+        "--refresh",
+        type=Path,
+        help="Rebuild only the Function code around an existing Slide Pilot .py or .json snapshot.",
+    )
     args = parser.parse_args()
+    if args.refresh:
+        if args.sample or args.hybrid or args.id or args.name:
+            parser.error("Use --refresh by itself with a packaged Function file.")
+        print(
+            f"Replace the existing Function code with {refresh(args.refresh)}. Keep this file private."
+        )
+        return
+
+    import documents
+
     identifier = args.id or ("slide_pilot_demo" if args.sample else "slide_pilot")
     if not re.fullmatch("[a-z][a-z0-9_]{0,62}", identifier):
         parser.error(

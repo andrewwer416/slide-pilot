@@ -1,7 +1,7 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 1.5.0
+version: 1.5.1
 """
 
 import asyncio
@@ -324,31 +324,152 @@ async def query_embedding(request, user, model, question, style):
     return embedding_vector(response, style)
 
 
-class ToolProtocolError(ValueError):
-    pass
+class VisionFailure(ValueError):
+    """Only static, user-safe explanations belong in a chat response."""
+
+    def __init__(self, hint, *, retry_simpler=False):
+        super().__init__(hint)
+        self.retry_simpler = retry_simpler
+
+
+def provider_failure(status, detail):
+    # Look for common provider signals locally. Never echo the body, model
+    # output, exception text, URLs, credentials, headers or chat input.
+    if isinstance(status, str) and re.fullmatch(r"[45][0-9]{2}", status):
+        status = int(status)
+    if not isinstance(status, int) or not 400 <= status <= 599:
+        status = None
+    prefix = f"HTTP {int(status)}. " if status else ""
+    reasons = {
+        401: "Authentication failed. Check the vision provider connection in Open WebUI.",
+        403: "Access denied. Check permission to use the underlying vision model.",
+        404: "Model or route unavailable. Check the registered VISION_MODEL ID.",
+        408: "The vision request timed out.",
+        413: "The request is too large. Try Overview: with one slide.",
+        429: "The vision service rate limit was reached. Wait before retrying.",
+        502: "The gateway could not reach the vision service.",
+        503: "The vision service is unavailable.",
+        504: "The gateway timed out waiting for the vision service.",
+    }
+    if status in reasons:
+        return VisionFailure(prefix + reasons[status])
+    text = str(detail)[:4096].casefold()
+    if re.search(r"content[_ ]filter|content policy|moderation|safety policy", text):
+        return VisionFailure(prefix + "The provider filtered this request.")
+    if re.search(
+        r"context[_ ]length|context window|maximum context|too many tokens|input length",
+        text,
+    ):
+        return VisionFailure(
+            prefix
+            + "Context limit exceeded. Try Overview: with one slide and a shorter question."
+        )
+    if re.search(
+        r"too many images|images? per (prompt|request)|max(?:imum)?[_ ]images|only (?:one|1) image|image limit",
+        text,
+    ):
+        return VisionFailure(
+            prefix + "Image count limit exceeded. Try Overview: with a single slide."
+        )
+    if re.search(
+        r"image_url|image input|vision (?:is )?not supported|multimodal input|image format|invalid image",
+        text,
+    ):
+        return VisionFailure(
+            prefix
+            + "The provider rejected the image input. Test a picture directly with the vision model."
+        )
+    if status in (None, 400, 422, 500, 501) and re.search(
+        r"\btools?\b|tool_choice|tool_calls?|tool[-_ ]call|function calling|auto-tool-choice",
+        text,
+    ):
+        return VisionFailure(
+            prefix + "The provider reported a tool format error.", retry_simpler=True
+        )
+    if status in (400, 422):
+        return VisionFailure(
+            prefix
+            + "The vision request was rejected. Check the provider's input limits and chat template.",
+            retry_simpler=True,
+        )
+    return VisionFailure(
+        prefix
+        + "The vision provider returned an error. Check the Open WebUI server logs."
+    )
 
 
 async def read_slides(request, user, model, messages, tool=None):
     from open_webui.utils.chat import generate_chat_completion
 
     info = request.app.state.MODELS.get(model)
-    if not info or info.get("pipe") or info.get("arena") or info.get("owner_id"):
-        raise ValueError("Select a server-hosted vision model")
+    if not info:
+        raise VisionFailure(
+            "VISION_MODEL was not found in Open WebUI. Check its exact registered ID."
+        )
+    if info.get("pipe") or info.get("arena") or info.get("owner_id"):
+        raise VisionFailure(
+            "Choose the underlying server-hosted vision model in VISION_MODEL."
+        )
     payload = {"model": model, "messages": messages, "temperature": 0, "stream": False}
     if tool:
         payload.update(tools=[tool], tool_choice="auto")
     try:
         response = await generate_chat_completion(request, payload, user)
+    except (TimeoutError, asyncio.TimeoutError):
+        raise VisionFailure("The vision request timed out.") from None
     except Exception as exc:
-        if getattr(exc, "status_code", None) in (400, 422):
-            raise ToolProtocolError() from exc
-        raise
-    if getattr(response, "status_code", None) in (400, 422):
-        raise ToolProtocolError()
-    choice = response["choices"][0]
+        status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+        raise provider_failure(status, getattr(exc, "detail", exc)) from None
+
+    status = getattr(response, "status_code", None)
+    if status and status >= 400:
+        raise provider_failure(status, getattr(response, "body", b""))
+    if isinstance(response, dict) and (
+        response.get("error") or "detail" in response and not response.get("choices")
+    ):
+        err = response.get("error") or response.get("detail")
+        code = response.get("status_code") or response.get("status")
+        if isinstance(err, dict):
+            code = code or err.get("status_code") or err.get("code")
+        raise provider_failure(code, err)
+    choices = response.get("choices") if isinstance(response, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise VisionFailure(
+            "No chat completion returned. Check the vision endpoint and response format."
+        )
+    choice = choices[0]
     if choice.get("finish_reason") == "length":
-        raise ValueError("Incomplete vision response")
-    return choice["message"]
+        raise VisionFailure(
+            "The model hit its output limit. Check the generation and reasoning token budget."
+        )
+    if choice.get("finish_reason") == "content_filter":
+        raise VisionFailure("The provider filtered the response.")
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        raise VisionFailure("The vision response had no assistant message.")
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "\n".join(
+            item["text"]
+            for item in content
+            if isinstance(item, dict)
+            and item.get("type") in ("text", "output_text")
+            and isinstance(item.get("text"), str)
+        )
+        message = {**message, "content": content}
+    if not message.get("tool_calls") and (
+        not isinstance(content, str) or not content.strip()
+    ):
+        if message.get("refusal"):
+            raise VisionFailure("The model declined this request.")
+        if message.get("reasoning_content") or message.get("reasoning"):
+            raise VisionFailure(
+                "The model returned reasoning but no final text. Check its token budget and chat template."
+            )
+        raise VisionFailure(
+            "The model returned no final text or tool call. Check the vision model's chat template."
+        )
+    return message
 
 
 def crop_batch(snapshot, chosen, available, requests, used_ids):
@@ -392,20 +513,45 @@ async def inspect_slides(
         tool = zoom_tool(available) if native and remaining else None
         try:
             message = await read_slides(request, user, model, messages, tool)
-        except ToolProtocolError:
-            if native and (tool or rounds) and attempt < MAX_ZOOMS:
-                native = False
-                await progress("Retrying with JSON zoom requests")
-                notice += "Retried without the native tool format.\n\n"
+        except VisionFailure as exc:
+            images = sum(
+                part.get("type") == "image_url"
+                for msg in messages
+                if isinstance(msg["content"], list)
+                for part in msg["content"]
+            )
+            mode = (
+                "native tools"
+                if native and (tool or rounds)
+                else "JSON zoom"
+                if remaining
+                else "plain vision"
+            )
+            step = f"Request {attempt + 1} · {mode} · {images} {'image' if images == 1 else 'images'}"
+            if (
+                exc.retry_simpler
+                and attempt < MAX_ZOOMS
+                and (remaining or native and rounds)
+            ):
+                if native:
+                    native = False
+                    retry = (
+                        "Retrying with JSON zoom requests"
+                        if attempt + 1 < MAX_ZOOMS
+                        else "Retrying without tools"
+                    )
+                else:
+                    # A tool-free retry also removes the action instructions
+                    # while retaining the exact question and source images.
+                    auto = False
+                    retry = "Retrying without zoom instructions"
+                await progress(retry)
+                notice += f"{step} · {exc} {retry}.\n\n"
                 continue
-            raise
-        except Exception:
-            if rounds or (not auto and attempt):
-                return (
-                    "UNSUPPORTED. Slide reading failed while checking the enlarged image.",
-                    notice,
-                )
-            raise
+            raise VisionFailure(
+                f"Slide reading failed. {step} · {exc}"
+                + ("\n\n" + notice.strip() if notice else "")
+            ) from None
         requests = zoom_requests(message, remaining)
         if requests:
             if not requests[0][0] or not native:
@@ -538,7 +684,7 @@ class Pipe:
         rows = snapshot["slides"]
         command, sep, rest = question.partition(":")
         command = command.strip().casefold() if sep else ""
-        if command in {"keywords", "zoom"}:
+        if command in {"keywords", "zoom", "overview"}:
             question = rest.strip()
             if not question:
                 return "Include a slide question after the prefix."
@@ -552,7 +698,7 @@ class Pipe:
                 immediate += "\n\nSlide image vectors included. Ask without slide numbers to test live search."
             return immediate
         report = question.casefold().startswith("show connections")
-        if report or command == "zoom":
+        if report or command in {"zoom", "overview"}:
             if not pins or len(pins) != 1:
                 return (
                     "Include a single slide number and the exact deck filename.\n\n"
@@ -605,7 +751,7 @@ class Pipe:
                 query = None
                 notice = "Embedding search unavailable. Used keywords.\n\n"
                 await progress("Embedding search unavailable. Searching slide text")
-        auto = self.valves.AUTO_ZOOM and command != "zoom"
+        auto = self.valves.AUTO_ZOOM and command not in {"zoom", "overview"}
         chosen, views = await asyncio.to_thread(
             select_views,
             snapshot,
@@ -614,7 +760,11 @@ class Pipe:
             pins,
             query,
             self.valves.TOP_SLIDES,
-            "overview" if auto else "zoom" if command == "zoom" else "detail",
+            "overview"
+            if auto or command == "overview"
+            else "zoom"
+            if command == "zoom"
+            else "detail",
         )
         if not chosen:
             return (
@@ -636,12 +786,14 @@ class Pipe:
                 self.valves.NATIVE_TOOLS,
                 progress,
             )
+        except VisionFailure as exc:
+            return notice + str(exc)
         except InvalidZoom:
             answer = "UNSUPPORTED. The model requested an invalid, repeated or unavailable zoom."
         except Exception:
             return (
                 notice
-                + "Slide reading failed. Check VISION_MODEL, model access and image support. If your provider rejects tools, disable NATIVE_TOOLS."
+                + "Slide reading failed inside the Pipe. Try Overview: with one slide and check the installed Function version."
             )
         status, text = validate_answer(answer, views)
         sources = [
