@@ -51,3 +51,9 @@ The optional [handoffs.pptx](tests/handoffs.pptx) is a regression example only. 
 - Ask “Compare the destinations in flows.pptx and routing.pptx.” Expand the effort summary to see which retrieval tools the model chose. Check that each citation names the right file. Compare with a pinned pair to isolate selection errors.
 - For a known first-page miss, use High and inspect the second citation. A tool search can discover pages outside the initial candidate set. Compare the same question with `DOCUMENT_TOOLS` set to Auto and Off. Record any case where planning displaced a correct candidate.
 - Run an exact-title lookup and an explicitly pinned read. Verify that the pinned read makes no planner, embedding or reranking requests. A successful mock integration verifies the request sequence. Measure selection quality separately on real questions and your actual providers.
+
+## Evaluate visual detail recovery
+
+Use a slide with a verified fine feature such as a small legend entry or a thin line. Pin that slide and run the same question at High with `HIGH_DETAIL_RETRIES` at 0 and then 2. Repeat after a source build with `--detail "YourDeck.pptx"`. Compare the answer to the original file. A more confident answer without the correct mapping counts as a failure.
+
+Repeat unpinned when the correct slide ranks second. Check the expanded effort summary for a same-slide retry before any later candidate, including the full resolution or a focused or overlapping view. A normal successful answer, a missing topic or an unrelated caveat should not need extra reads. Record extra time, correct recoveries, new errors and unresolved cases. Include both editable diagrams and screenshots.

@@ -31,8 +31,12 @@ def snapshot(root):
         if row.get("title"):
             item["title"] = row["title"]
         image_id = f"{row['revision']}-{row['slide']}"
+        if row.get("detail_path"):
+            image_id += "-detail"
+            item["detail"] = True
         if image_id not in result["images"]:
-            with Image.open(root / row["path"]) as im:
+            # Keep just one lossless image per slide, even in detail packages.
+            with Image.open(root / (row.get("detail_path") or row["path"])) as im:
                 buffer = io.BytesIO()
                 im.save(buffer, "WEBP", lossless=True, method=3)
                 result["images"][image_id] = base64.b64encode(
@@ -233,6 +237,13 @@ def main():
         "--sample", action="store_true", help="Use only the bundled synthetic decks"
     )
     parser.add_argument(
+        "--detail",
+        nargs="?",
+        const="*",
+        metavar="FILENAME",
+        help="Store a 4800px render for High detail retries, optionally for only one named deck or PDF.",
+    )
+    parser.add_argument(
         "--hybrid",
         action="store_true",
         help="Also embed the slides using the configured gateway",
@@ -268,6 +279,10 @@ def main():
         help="CSV with question, expected_deck and expected_slides.",
     )
     args = parser.parse_args()
+    if args.detail is not None and (
+        not args.detail or args.refresh or args.extract or args.evaluate
+    ):
+        parser.error("--detail requires packaging from source files.")
     if args.evaluate or args.cases:
         if (
             not args.evaluate
@@ -332,7 +347,7 @@ def main():
         }
         if files != {"flows.pptx", "routing.pptx"}:
             parser.error("Keep only the two supplied sample decks in examples/.")
-    documents.build(source, lexical=not args.hybrid)
+    documents.build(source, lexical=not args.hybrid, detail=args.detail)
     export(
         documents.DATA,
         root / identifier,

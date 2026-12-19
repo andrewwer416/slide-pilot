@@ -176,7 +176,7 @@ def ocr(path, lang):
     return boxes
 
 
-def pages(source, lang, numbers=None):
+def pages(source, lang, numbers=None, *, detail=False):
     with source.open("rb") as f:
         h = hashlib.sha256()
         for chunk in iter(lambda: f.read(1048576), b""):
@@ -184,7 +184,7 @@ def pages(source, lang, numbers=None):
     revision = h.hexdigest()
     key = models.digest(
         [
-            "render-v2",
+            "render-detail-4800-v1" if detail else "render-v2",
             revision,
             source.suffix.lower(),
             lang,
@@ -212,13 +212,14 @@ def pages(source, lang, numbers=None):
                 textpage = page.get_textpage()
                 native = " ".join(textpage.get_text_bounded().split())
                 textpage.close()
-                scale = 2400 / max(page.get_size())
+                scale = (4800 if detail else 2400) / max(page.get_size())
                 bitmap = page.render(scale=scale)
                 im = bitmap.to_pil().convert("RGB")
                 bitmap.close()
                 page.close()
                 path = folder / f"{n}.png"
                 im.save(path)
+                im.close()
                 labels = ocr(path, lang)
                 items.append(
                     {
@@ -248,7 +249,7 @@ def vector(text, cfg, image_path=None):
     return key
 
 
-def build(source, lexical=False, no_ocr=False):
+def build(source, lexical=False, no_ocr=False, detail=None):
     if not source.exists():
         raise ValueError(f"Missing input {source}")
     files = sorted(
@@ -260,6 +261,8 @@ def build(source, lexical=False, no_ocr=False):
     )
     if not files:
         raise ValueError("Provide a .pptx, a .pdf, or a directory containing them.")
+    if detail and detail != "*" and detail not in {file.name for file in files}:
+        raise ValueError("Use --detail alone or with one exact .pptx or .pdf filename.")
     cfg = None if lexical else models.settings()
     rows = []
     for file in files:
@@ -268,10 +271,22 @@ def build(source, lexical=False, no_ocr=False):
         rendered = pages(
             file, "" if no_ocr else os.getenv("OCR_LANG", "eng"), list(titles)
         )
+        # Keep retrieval on the original 2400px cache so enabling detail never
+        # invalidates existing text or image vectors. No second OCR pass.
+        large = {}
+        if detail in ("*", file.name):
+            high = pages(file, "", list(titles), detail=True)
+            if [(p["revision"], p["slide"]) for p in high] != [
+                (p["revision"], p["slide"]) for p in rendered
+            ]:
+                raise ValueError("The file changed during rendering. Try again.")
+            large = {p["slide"]: p["path"] for p in high}
         for page in rendered:
             ocr_text = " ".join(w[0] for w in page["boxes"])
             text = f"{file.stem} | {page['native']} | {ocr_text}"
             row = {**page, "deck": file.name, "text": text}
+            if large:
+                row["detail_path"] = large[page["slide"]]
             title = titles.get(page["slide"])
             if title:
                 row["title"] = title

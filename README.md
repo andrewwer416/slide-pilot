@@ -1,4 +1,4 @@
-# Slide Pilot 2.1 for Open WebUI
+# Slide Pilot 2.2 for Open WebUI
 
 Slide Pilot adds one [Pipe Function](https://docs.openwebui.com/reference/plugins/functions/) to your existing model picker. It searches packaged PowerPoints and PDFs and sends complete slide images to the vision model already connected to Open WebUI. One Function holds the library and all three effort levels. You can run it without a separate Slide Pilot server.
 
@@ -14,7 +14,7 @@ Select **Slide Pilot** alone. Click the [Valves button beside the plus sign](doc
 | Medium | A closer read of a single slide | 3 minutes | First result |
 | High (default) | Dense diagrams or an uncertain match | 15 minutes total | Up to three results, one at a time |
 
-High checks another candidate when the reader explicitly reports missing or partial evidence. It keeps an answer with an unrelated caveat. If a later slide fails or times out, it preserves earlier partial findings with their sources. A confident mistake can still end the search early. Pinning one or two slides skips retrieval and keeps the model on those slides at every effort level.
+High can recheck fine detail on the same slide and try another candidate when the reader reports missing or partial evidence. It keeps an answer with an unrelated caveat. If a later slide fails or times out, it preserves earlier partial findings with their sources. A confident mistake can still end the search early. Pinning one or two slides skips retrieval and keeps the model on those slides at every effort level.
 
 One line shows the current step and total elapsed minutes and seconds. It updates each second, keeps counting across candidates and disappears when the answer arrives. Expand the effort and duration below the answer for retrieval details. Live updates require an Open WebUI event connection.
 
@@ -22,9 +22,9 @@ One line shows the current step and total elapsed minutes and seconds. It update
 
 If the Valves button is missing, check [Allow Chat Controls and Allow Chat Valves](https://docs.openwebui.com/features/authentication-access/rbac/permissions/) with the administrator. The [custom model controls menu and slider](https://docs.openwebui.com/features/models/) require a server-managed provider model. Slide Pilot uses [UserValves](https://docs.openwebui.com/reference/plugins/arguments-and-valves/) so users can share one Pipe and one copy of the slides.
 
-## Upgrade from 1.5, 1.6 or 2.0
+## Upgrade from 1.5 through 2.1
 
-For unchanged slides, use the 2.1 versions of `package_model.py`, `pipe.py` and `slide_core.py` together. Run the following with the path to your existing package. A packaged `.json` works too.
+For unchanged slides, use the 2.2 versions of `package_model.py`, `pipe.py` and `slide_core.py` together. Run the following with the path to your existing package. A packaged `.json` works too.
 
 ```sh
 python3 package_model.py --refresh data/packages/slide_pilot_vision.py
@@ -32,12 +32,34 @@ python3 package_model.py --refresh data/packages/slide_pilot_vision.py
 
 1. Keep your original file as a backup. The command writes `data/packages/slide_pilot_vision.updated.py` alongside it using only the Python standard library. It reuses the exact snapshot, so large files remain large. It makes no model calls.
 2. In **Admin Panel → Functions**, disable the existing Function, replace its contents with the generated `.updated.py` and save. Keep both files private. Reimporting the old JSON would restore the old code.
-3. Verify private access, `ALLOWED_USERS`, `VISION_MODEL` and `EMBED_MODEL`, then enable the Function. Keep the token and effort settings from your successful test. Start a new chat and send `Check vision settings` as an approved administrator. Look for **Slide Pilot 2.1.0** and `DOCUMENT_TOOLS=Auto`.
+3. Verify private access, `ALLOWED_USERS`, `VISION_MODEL` and `EMBED_MODEL`, then enable the Function. Keep the token and effort settings from your successful test. Start a new chat and send `Check vision settings` as an approved administrator. Look for **Slide Pilot 2.2.0**, `HIGH_DETAIL_RETRIES=2` and `DOCUMENT_TOOLS=Auto`.
 4. Try your original question at High. For different slides, rerun your original packaging command with the same ID using the updated project files. The packager reuses cached renders and embeddings when inputs and settings match.
 
-A quick refresh matches phrases in existing extracted text and OCR. To add PowerPoint’s designated title fields, also update `documents.py` and run your usual packaging command instead of refreshing. For example, use `sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"` for that existing ID. Install the resulting `.py` once. Ordinary text boxes and PDFs still rely on extracted phrases.
+For the new 4,800-pixel option, follow [the packaging instructions below](#package-a-dense-deck-at-higher-resolution). A quick refresh matches phrases in existing extracted text and OCR. To add PowerPoint’s designated title fields, also update `documents.py` and run your usual packaging command instead of refreshing. For example, use `sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"` for that existing ID. Install the resulting `.py` once. Ordinary text boxes and PDFs still rely on extracted phrases.
 
-Version 2.0 removed the zoom and crop tools, connector guesses, manual view commands and their settings. Previous `TOP_SLIDES` and `SINGLE_IMAGE` values are ignored. To compare slides, ask for both by number. Old geometry in refreshed snapshots is ignored. New packages omit it.
+The old zoom controls and geometry guesses stay disabled. Versions from 1.x can be refreshed without changing the stored slide data.
+
+## Recheck fine details on High
+
+When a slide contains the right evidence but an important detail is hard to read, High can recheck **that same slide** before continuing the search. This works at every rank and on a single pinned slide. The trigger is a request for detail or a partial answer or abstention that describes a visual limitation. Elapsed time alone never triggers it.
+
+The first read still uses one complete slide at up to 2,400 pixels on its longest side. With a higher-resolution package, the first retry sends one complete 4,800-pixel rendering. If needed, the reader then gets the overview together with a padded region it requested. Without a usable region, it gets the overview and two overlapping views covering the slide. A refreshed standard package goes directly to the overview and closer views using the pixels already stored.
+
+Each retry keeps the same High reasoning effort and question. Earlier answers stay out of subsequent prompts. The reader can stop on a supported answer, and the Pipe stops on a repeated view, the retry limit or the existing shared deadline. It retains partial findings if a closer read fails. Expand the effort summary to see the dimensions, view type and outcome. Low, Medium and two-image comparisons keep their existing read behavior.
+
+### Package a dense deck at higher resolution
+
+Update `documents.py`, `package_model.py`, `pipe.py` and `slide_core.py`. To improve one presentation in an existing hybrid library, keep the same ID, name and source files. Substitute the exact filename for `Design.pptx` below.
+
+```sh
+sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision" --detail "Design.pptx"
+```
+
+Install the generated `data/packages/slide_pilot_vision.py` in the existing Function. This is a full packaging run, so skip the code-only refresh. Keep the same `--detail` option on future builds. Omitting the filename after `--detail` enables it for every file. Omitting the flag keeps the usual size.
+
+The packager renders the higher-resolution image from the presentation export or PDF. The standard rendering, OCR and embeddings can still be reused from the local cache. Only one lossless image per slide is stored in the Function. A larger image can increase package size, memory consumption, image tokens and latency. Start with one deck. Thin vector lines and text can gain detail. A low-resolution embedded screenshot may have no additional detail to recover, and a provider may downsample the input.
+
+Set `HIGH_DETAIL_RETRIES` in the Function Valves to 0, 1 or 2 (default). This limits extra vision calls **per slide** within `HIGH_TIMEOUT_SECONDS`. A retry does not consume an additional slide from `HIGH_MAX_SLIDES`. A provider limited to one image can use the first higher-resolution retry with `--detail` and `HIGH_DETAIL_RETRIES=1`. Closer views with the overview require support for two or three images in a request.
 
 ## Automatic document tools
 
@@ -58,7 +80,7 @@ In **Admin Panel → Functions → Slide Pilot → Valves**, `DOCUMENT_TOOLS` de
 
 The configured vision model chooses the tools in a separate low-effort, text-only conversation. Each question allows one planning session of up to six tool calls in 30 seconds. Initial planning adds time before vision. Recovery shares the remaining High budget. If the first native tool request is rejected or returns no calls, the Pipe can request JSON actions with the same validation. Failed planning keeps the ranked results. The timer shows progress and the expanded effort summary records tool names. The model decides which tools it needs.
 
-Tools can read only visible slides in the package, restricted to exact filenames when supplied. They cannot open local paths or download files. The reader gets the question and complete images with source labels for comparisons. Tool transcripts and earlier guesses stay out of the visual request. The final answer covers the selected images. This is a targeted lookup and comparison workflow, with a maximum of two images in one comparison.
+Tools can read only visible slides in the package, restricted to exact filenames when supplied. They cannot open local paths or download files. The reader gets the question and complete images with source labels for comparisons. Tool transcripts and earlier guesses stay out of the visual request. A comparison sends one full image per selected page. The separate High detail pass applies to single-slide reads.
 
 ## Optional Nemotron 3.5 reranking
 
@@ -127,7 +149,7 @@ Other packaging options include the following.
 
 ```sh
 # Recreate the synthetic demo in data/packages/
-sh package.sh --sample
+sh package.sh --sample --detail routing.pptx
 # Use a distinct ID and picker name for another set of approved decks
 sh package.sh --id slide_pilot_ops --name "Slide Pilot Operations"
 ```
@@ -188,6 +210,6 @@ sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"
 
 LibreOffice renders PowerPoints during packaging. Native text, OCR text, lossless WebP slide images and optional vectors are saved together. The generated Function combines [pipe.py](pipe.py) and [slide_core.py](slide_core.py) with a compressed data literal. Open WebUI needs Pillow with WebP support, SQLite FTS5 and the built-in Function APIs. There is no runtime PowerPoint conversion, OCR service or tool server.
 
-The Pipe uses the last user message. It combines ordered phrase and title matches, BM25, identifier matches and optional text and image vector ranks. The vision model receives the complete stored image for each slide it reads. A provider may rescale it. A valid citation indicates which slide was supplied. Verify the answer against the original diagram.
+The Pipe uses the last user message. It combines ordered phrase and title matches, BM25, identifier matches and optional text and image vector ranks. The vision model receives a complete overview of every selected slide. A provider may rescale it. A valid citation indicates which slide was supplied. Verify the answer against the original diagram.
 
 Start with a small collection. The full snapshot lives in Function source and is decoded in server memory. Large decks may hit browser, proxy, database or memory limits. For an unlabeled diagram or a keyword miss, ask by exact filename and slide number. If `List decks` works but visual reading fails, check the exact vision model ID, user access and multimodal input support. The existing server must be able to reach that model.

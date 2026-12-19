@@ -22,6 +22,7 @@ from PIL import Image
 import documents
 import engine
 import models
+import package_model
 import reports
 import slides
 
@@ -398,3 +399,33 @@ class Pilot(unittest.TestCase):
             documents.build(deck)
             self.assertIn("image", engine.search("Quartz")[0]["scores"])
         documents.build(deck)
+
+    def test_detail_uses_separate_render_cache_and_reuses_all_embeddings(self):
+        source = self.root / "documents"
+        source.mkdir()
+        Image.new("RGB", (800, 400), "white").save(source / "A.pdf")
+        shutil.copyfile(source / "A.pdf", source / "B.pdf")
+        with patch.dict(os.environ, EMBED_STYLE="nim", IMAGE_EMBED="1"):
+            with self.assertRaisesRegex(ValueError, "exact"):
+                documents.build(source, no_ocr=True, detail="missing.pdf")
+            documents.build(source, no_ocr=True)
+            original = package_model.snapshot(self.root)
+            self.assertEqual(len(original["images"]), 1)
+            self.assertTrue(self.calls)
+            before = len(self.calls)
+            documents.build(source, no_ocr=True, detail="A.pdf")
+            upgraded = package_model.snapshot(self.root)
+            self.assertEqual(len(upgraded["images"]), 2)
+            self.assertEqual(upgraded["vectors"], original["vectors"])
+            self.assertEqual(len(self.calls), before)
+            for row in upgraded["slides"]:
+                detail = row["deck"] == "A.pdf"
+                self.assertEqual(bool(row.get("detail")), detail)
+                raw = base64.b64decode(upgraded["images"][row["image"]])
+                with Image.open(io.BytesIO(raw)) as im:
+                    self.assertEqual(im.size, (4800, 2400) if detail else (2400, 1200))
+            with patch.object(
+                documents, "export", side_effect=AssertionError("cache missed")
+            ):
+                documents.build(source, no_ocr=True, detail="A.pdf")
+                self.assertEqual(len(self.calls), before)

@@ -187,6 +187,7 @@ class StandalonePipe(unittest.TestCase):
                 "RERANK_IMAGES",
                 "RERANK_TIMEOUT_SECONDS",
                 "HIGH_MAX_SLIDES",
+                "HIGH_DETAIL_RETRIES",
                 "HIGH_TIMEOUT_SECONDS",
                 "HIGH_REASONING_EFFORT",
             },
@@ -247,7 +248,7 @@ class StandalonePipe(unittest.TestCase):
         self.assertNotIn("diagram", row)
         self.assertNotIn("boxes", row)
         code = (self.root / "demo.py").read_text()
-        self.assertIn("version: 2.1.0", code)
+        self.assertIn("version: 2.2.0", code)
         for legacy in [
             "zoom_slide",
             "AUTO_ZOOM",
@@ -255,7 +256,6 @@ class StandalonePipe(unittest.TestCase):
             "SINGLE_IMAGE",
             "NATIVE_TOOLS",
             "diagram_report",
-            ".crop(",
         ]:
             self.assertNotIn(legacy, code)
 
@@ -354,6 +354,7 @@ class StandalonePipe(unittest.TestCase):
         max_tokens=None,
         preference=None,
         high_effort="xhigh",
+        detail_retries=2,
     ):
         # Hostile, unsupported or stale extraction data must never affect the
         # model, the first view, or user-visible fallback text.
@@ -364,6 +365,7 @@ class StandalonePipe(unittest.TestCase):
         model.valves.VISION_MODEL = "vision"
         model.valves.EMBED_MODEL = "nemotron"
         model.valves.HIGH_REASONING_EFFORT = high_effort
+        model.valves.HIGH_DETAIL_RETRIES = detail_retries
         if max_tokens is not None:
             model.valves.VISION_MAX_TOKENS = max_tokens
         # A refreshed 1.x snapshot still carries unused geometry.
@@ -466,7 +468,6 @@ class StandalonePipe(unittest.TestCase):
         for response, hint in [
             ("Unknown [S7]", "invalid slide citations"),
             ("UNSUPPORTED. Not visible.", "UNSUPPORTED"),
-            ("The content is unreadable.", "unreadable"),
             ({"content": None, "reasoning": "PRIVATE"}, "no final text"),
             (
                 SimpleNamespace(status_code=400, body=b"xhigh unsupported PRIVATE"),
@@ -848,10 +849,13 @@ class StandalonePipe(unittest.TestCase):
             [
                 "NEED_MORE\nThe title is missing.",
                 "**UNSUPPORTED**. The labels are illegible.",
+                "NEED_MORE. The content is unreadable.",
             ],
             two=True,
         )
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(self.pictures(calls[2])), 3)
+        self.assertIn("No new detail view", out)
         self.assertIn("UNSUPPORTED", out)
         self.assertIn("slide 3\n\nThe title is missing.", out)
         self.assertIn("slide 7\n\nThe labels are illegible.", out)
@@ -865,3 +869,186 @@ class StandalonePipe(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("invalid slide citations", out)
         self.assertNotIn("False source", out)
+
+    @staticmethod
+    def image_size(url):
+        with Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))) as image:
+            return image.size
+
+    def test_rank_two_can_reinspect_at_source_resolution_then_focus(self):
+        Image.new("RGB", (4800, 2700), "white").save(self.root / "large.png")
+        self.row["detail_path"] = "large.png"
+        result, calls, embeds = self.ask_with_responses(
+            [
+                "NEED_MORE. The page is unrelated.",
+                "PARTIAL_ANSWER\nPRIVATE_FIRST. Insufficient precision at this resolution.",
+                "PARTIAL_ANSWER\nDETAIL [30,50,55,70]\nPRIVATE_SECOND. Still unclear.",
+                "Both endpoints are visible [S1].",
+            ],
+            two=True,
+            max_tokens=50000,
+        )
+        self.assertEqual(embeds, 1)
+        self.assertEqual(
+            [[self.image_size(url) for url in self.pictures(c)] for c in calls],
+            [
+                [(2400, 1350)],
+                [(2400, 1350)],
+                [(4800, 2700)],
+                [(2400, 1350), (1776, 864)],
+            ],
+        )
+        self.assertEqual(self.pictures(calls[1])[0], self.pictures(calls[3])[0])
+        for payload in calls:
+            self.assertEqual(payload["reasoning_effort"], "xhigh")
+            self.assertEqual(payload["max_tokens"], 50000)
+            self.assertNotIn("tools", payload)
+        self.assertIn("Both endpoints are visible", result)
+        self.assertIn("Rank 2", result)
+        self.assertIn("slide 7 · revision", result)
+        self.assertIn("full slide 4800×2700", result)
+        self.assertIn("detail 2", result)
+        self.assertNotIn("PRIVATE", result + str(calls))
+
+    def test_pinned_detail_keeps_the_same_overview_and_original_pixels(self):
+        image = Image.new("RGB", (1000, 500), "white")
+        image.putpixel((0, 0), (1, 2, 3))
+        image.putpixel((999, 499), (4, 5, 6))
+        image.save(self.root / "slide.png")
+        result, calls, embeds = self.ask_with_responses(
+            [
+                "PARTIAL_ANSWER\nDETAIL [0,0,24,24]\nOne label is visible.",
+                "NEED_MORE\nDETAIL [76,76,100,100]\nToo small to resolve.",
+                "The route ends at the right edge.",
+            ],
+            "High: In Quarterly.pptx slide 3, which route?",
+        )
+        self.assertEqual((len(calls), embeds), (3, 0))
+        for call, point, color in [
+            (calls[1], (0, 0), (1, 2, 3)),
+            (calls[2], (299, 149), (4, 5, 6)),
+        ]:
+            overview, detail = self.pictures(call)
+            self.assertEqual(overview, self.pictures(calls[0])[0])
+            with Image.open(
+                io.BytesIO(base64.b64decode(detail.split(",")[1]))
+            ) as rendered:
+                self.assertEqual(rendered.size, (300, 150))
+                self.assertEqual(rendered.getpixel(point), color)
+        self.assertIn("right edge", result)
+        self.assertIn("slide 3 · revision", result)
+        self.assertNotIn("PARTIAL_ANSWER", result)
+
+    def test_detail_failure_repeated_view_and_invalid_citation_keep_partial(self):
+        for followup in [
+            TimeoutError("SECRET"),
+            SimpleNamespace(status_code=400, body=b"Too many images. SECRET"),
+            "False source [S2]",
+            "NEED_MORE\nDETAIL [30,20,40,50]\nCannot read.",
+            "The content is unreadable.",
+            {"content": None, "reasoning": "SECRET"},
+        ]:
+            result, calls, _ = self.ask_with_responses(
+                [
+                    "PARTIAL_ANSWER\nDETAIL [30,20,40,50]\nOne fact supported [S1].",
+                    followup,
+                ],
+                "High: Read slide 3.",
+            )
+            self.assertEqual(len(calls), 2)
+            self.assertIn("**Partial answer**", result)
+            self.assertIn("One fact supported", result)
+            self.assertNotIn("False source", result)
+            self.assertNotIn("SECRET", result)
+            self.assertNotIn("DETAIL [", result)
+            self.assertNotIn("One fact supported", str(calls[1]))
+
+    def test_no_detail_when_disabled_for_fast_reads_or_comparisons(self):
+        for q, limit in [
+            ("Low: Read slide 3", 2),
+            ("Medium: Read slide 3", 2),
+            ("High: Read slide 3", 0),
+        ]:
+            result, calls, _ = self.ask_with_responses(
+                ["PARTIAL_ANSWER\nCannot verify at this resolution."],
+                q,
+                detail_retries=limit,
+            )
+            self.assertEqual(len(calls), 1)
+            self.assertNotIn("DETAIL [", str(calls))
+            self.assertNotIn("PARTIAL_ANSWER", result)
+        _, calls, _ = self.ask_with_responses(
+            ["UNSUPPORTED. Insufficient resolution."],
+            "High: Compare slides 3 and 7.",
+            two=True,
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.pictures(calls[0])), 2)
+
+    def test_unmarked_abstention_and_bad_coordinates_use_overlapping_views(self):
+        for first in [
+            "The content is unreadable.",
+            "I cannot match these at this resolution.",
+            "PARTIAL_ANSWER\nDETAIL [-3,77,0,0]\nVisible path.",
+            "NEED_MORE\nDETAIL [0,0,true,23]\nUnclear.",
+            "NEED_MORE\nDETAIL [1,2,bad,4]\nUnclear.",
+        ]:
+            result, calls, _ = self.ask_with_responses(
+                [first, "The destination is visible."], "High: Read slide 3"
+            )
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(
+                [self.image_size(u) for u in self.pictures(calls[1])],
+                [(180, 90), (108, 90), (108, 90)],
+            )
+            self.assertIn("The destination is visible.", result)
+        self.assertEqual(
+            pipe.detail_regions(None, 100, 200), [(0, 0, 100, 120), (0, 80, 100, 200)]
+        )
+
+    def test_details_stop_at_existing_deadline_or_retry_bound(self):
+        async def scenario():
+            timer = pipe.Elapsed(None)
+            valves = pipe.Pipe.Valves(VISION_MODEL="vision")
+            trace = []
+
+            async def inspect(seconds):
+                return await pipe.inspect_details(
+                    None,
+                    None,
+                    valves,
+                    "question",
+                    {},
+                    {"slide": 3},
+                    "image",
+                    "PARTIAL_ANSWER\nDETAIL\nFirst fact.",
+                    asyncio.get_running_loop().time() + seconds,
+                    timer,
+                    trace,
+                )
+
+            with (
+                patch.object(
+                    pipe, "detail_views", return_value=("view", [(None, "image")])
+                ) as views,
+                patch.object(
+                    pipe,
+                    "read_slides",
+                    side_effect=[
+                        "NEED_MORE\nDETAIL\nToo small.",
+                        "NEED_MORE\nDETAIL\nStill unclear.",
+                    ],
+                ) as read,
+            ):
+                self.assertIn("First fact", await inspect(-1))
+                views.assert_not_called()
+                self.assertIn("First fact", await inspect(50))
+                self.assertEqual(read.await_count, 2)
+                self.assertTrue(
+                    50
+                    >= read.await_args_list[0].kwargs["timeout"]
+                    > read.await_args_list[1].kwargs["timeout"]
+                    > 0
+                )
+
+        asyncio.run(scenario())
