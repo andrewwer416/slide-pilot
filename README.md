@@ -1,4 +1,4 @@
-# Slide Pilot 3.2.0 for Open WebUI
+# Slide Pilot 3.3.0 for Open WebUI
 
 Slide Pilot exposes one chat model. Inkling reads the selected text first and calls `render_slide_region` when it needs visual evidence. An ordinary title lookup can finish without rendering a single image. Search still uses Nemotron text and image embeddings when enabled.
 
@@ -135,6 +135,10 @@ PDFium draws the region directly from the page, preserving vector detail and avo
 
 Keep `VISION_MAX_IMAGE_EDGE=4800` for the full resolution range. This shared Valve applies to every PDF render, including the first read, overviews, close-ups and High retries. It controls the maximum long edge of each individual image. Reduce it only for a known provider limit. `VISION_MAX_TOKENS` controls output tokens separately. A value of `0` omits that parameter from the Pipe's request.
 
+The Pipe measures the combined base64 image data before each High PDF detail pass, including its fallback. The new `HIGH_DETAIL_IMAGE_MIB` Valve defaults to 4 MiB. This is a local starting point for gateways that reject large requests. Text, JSON, the initial read, comparisons and Low or Medium calls are outside this budget. The provider can also enforce other limits. Set the Valve to 0 to disable local byte sizing or raise it after testing a larger allowance.
+
+When a request exceeds the budget, Slide Pilot first tries to make room for close-ups by shrinking the overview. It scales other images as needed and measures the encoded PNGs again. The summary reports the dimensions sent to WebUI, the combined size and **fitted from** when the original images were larger. Resizing can reduce fine detail. Check the model's answer against the source.
+
 For example, High may read a 2,400-pixel page, get a partial answer and request a 4,800-pixel whole page. If the provider rejects that larger input, Slide Pilot can try the same page at 3,200 pixels during the same detail pass. A partial answer citing low contrast can then trigger another review with overlapping views. A matching question asks the reader to verify the assignments in both directions. The next slide or question can use the full resolution again.
 
 High can request up to `HIGH_DETAIL_RETRIES` additional visual reads per single slide (default 2, range 0–10). A rejected input can be retried once per pass. All calls count toward the shared time budget and may increase provider usage. A failed closer read preserves partial findings. The renderer is an internal tool of the Pipe. No MCP client or user tool installation is required.
@@ -168,13 +172,20 @@ If you see **Invalid slide render request. Only the selected pages can be inspec
 
 ### When a close-up cuts off evidence
 
-With a PDF source, High keeps the newest close-up available for the next focused read on that slide. The effort summary shows each region as left, top, right and bottom percentages from the upper left. **Retained** means Inkling received both close-ups together with a complete page rendered at up to 4,800 pixels. Previous model guesses stay out of the prompt.
+High asks the reader to follow connections through bends, diagonals, crossings and paths that leave a view and come back. It can request a source region using left, top, right and bottom percentages of the whole slide. Coordinates work in either orientation. The reader sees the original question and visual evidence. Earlier guesses stay out of the prompt.
 
-High recognizes requests such as “I need a closer look” in a longer reply, even if Inkling omits the tool marker. When Inkling requests `DETAIL OVERLAP`, repeats a crop or reports a relevant cutoff with a retry remaining, **full coverage** sends the overview and two overlapping source views. They span the page from left to right on a landscape slide or top to bottom on a portrait page. The central 20% appears in both. A later request with new coordinates can zoom further into that same slide.
+| Effort summary | What Inkling receives |
+|---|---|
+| **Continuous region** | One fresh PDF render spanning two areas and the space between them. This works along either axis. High favors continuity when a path was clipped or the larger view can retain both regions' pixel scale before sizing. |
+| **Retained** | Two separate close-ups for distant regions plus the original overview. High no longer enlarges the overview solely because a second region was requested. |
+| **Whole source page** | One uninterrupted view when the reader asks for `DETAIL PAGE` or a path leaves a crop in an unknown direction. If the page has already been inspected at the maximum setting, High can try overlapping sections. |
+| **Full coverage** | The overview and two overlapping sections spanning the long axis of the page. The central 20% appears in both. The model can ask for these with `DETAIL OVERLAP`. |
 
-If the provider rejects a multi-image detail pass with a generic HTTP 400 or 422 or reports an input limit, the Pipe retries that pass once with one image. **Overview + close-up** means it combined the overview and the requested region or identifiable clipped edge into a single PNG. Gray space separates the two views. Without a clear location it uses one complete page. These retries share the High deadline. Authentication, authorization, rate limits and explicit content filtering do not trigger this fallback. Check the subsequent status in the effort summary to see whether the retry succeeded. A cutoff first reported on the last allowed pass cannot trigger another detail pass.
+A partial answer that identifies unresolved matches can trigger another inspection within the configured time and pass limits. If the path continues outside the actual PDF page, Slide Pilot cannot recover the missing portion.
 
-To update a 3.1 folder installation, run `sh package.sh --code-only --folder --id slide_pilot_vision --name "Slide Pilot Vision"` using the existing ID. Replace only the chat Pipe code and keep your current Valves. The existing library, mounted files and embeddings stay in place.
+If a provider rejects several images with a generic HTTP 400 or 422 or reports an input limit, High can retry with one PNG. **Overview + close-up** keeps the complete page and the requested close-ups separated by gray gaps. For overlapping sections, the fallback may use the specifically clipped side together with the overview, or one complete page when the location is unclear. High avoids repeating the rejected image count or a larger count for that slide during that review. Authentication, authorization, rate limits and explicit content filtering do not trigger this fallback.
+
+To update a 3.x folder installation, run `sh package.sh --code-only --folder --id slide_pilot_vision --name "Slide Pilot Vision"` using the existing ID. Replace only the chat Pipe code and keep your current Valves. The existing library, mounted files and embeddings stay in place.
 
 
 ## Automatic document tools

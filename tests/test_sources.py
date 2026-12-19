@@ -330,7 +330,7 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
     def decode_image(self, url):
         return Image.open(io.BytesIO(base64.b64decode(url.split(",")[1])))
 
-    async def test_two_source_regions_keep_both_closeups_and_a_sharp_full_page(self):
+    async def test_distant_regions_keep_both_closeups_and_original_overview(self):
         self.folder()
         self.provider.side_effect = [
             self.tool({"resolution": 1200}),
@@ -350,17 +350,178 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
             self.decode_image(left) as first,
             self.decode_image(right) as second,
         ):
-            self.assertEqual(page.size, (4800, 2400))
+            self.assertEqual(page.size, (1200, 600))
+            self.assertEqual(full, self.sent_images(1)[0])
             self.assertGreater(first.getpixel((100, 100))[0], 230)
             self.assertGreater(second.getpixel((100, 100))[2], 230)
         self.assertNotIn("PRIVATE", result + str(self.provider.await_args_list))
+
+    async def test_join_strips_in_both_axes_and_cross_page_diagonal(self):
+        self.folder()
+        cases = [
+            ([0, 12, 100, 28], [0, 61, 100, 86], [0, 0.08, 1, 0.90]),
+            ([20, 0, 30, 100], [50, 0, 61, 100], [0.16, 0, 0.65, 1]),
+            ([6, 12, 14, 20], [75, 75, 88, 97], [0.02, 0.08, 0.92, 1]),
+        ]
+        for first, second, span in cases:
+            with (
+                self.subTest(span=span),
+                patch.object(
+                    self.m, "source_image", wraps=self.m.source_image
+                ) as render,
+            ):
+                self.provider.reset_mock()
+                hint = "The path leaves the crop." if first[0] == 6 else "Unresolved."
+                self.provider.side_effect = [
+                    self.tool({}),
+                    self.reply(f"PARTIAL_ANSWER\nDETAIL {first}\nPRIVATE initial."),
+                    self.reply(f"PARTIAL_ANSWER\nDETAIL {second}\n{hint}"),
+                    self.reply("Verified [S1]."),
+                ]
+                result = await self.ask()
+                self.assertIn("continuous region", result)
+                self.assertIn("Verified", result)
+                self.assertEqual(render.call_args.args[-1], span)
+                self.assertEqual(render.call_count, 3)
+                self.assertEqual(len(self.sent_images()), 2)
+                self.assertEqual(self.sent_images()[0], self.sent_images(1)[0])
+                self.assertNotIn("PRIVATE", str(self.provider.await_args_list))
+
+    async def test_clipped_path_can_leave_and_reenter_a_view_at_any_edge(self):
+        self.folder()
+        for marker in [
+            "DETAIL PAGE",
+            "The arrow goes off-screen.",
+            "Two items remain unresolved.",
+        ]:
+            self.provider.reset_mock()
+            self.provider.side_effect = [
+                self.tool({}),
+                self.reply("PARTIAL_ANSWER\nDETAIL [30,20,65,80]\nCheck the path."),
+                self.reply("PARTIAL_ANSWER\n" + marker + "\nSome items verified."),
+                self.reply("Found the endpoint [S1]."),
+            ]
+            with patch.object(
+                self.m, "source_image", wraps=self.m.source_image
+            ) as render:
+                result = await self.ask()
+            self.assertIn("whole source page", result)
+            self.assertIn("Found the endpoint", result)
+            self.assertEqual(render.call_args.args[-2:], (4800, None))
+            self.assertEqual(len(self.sent_images()), 1)
+            self.assertIn("leave and re-enter", str(self.provider.await_args.args[1]))
+            self.assertNotIn(marker, result)
+        self.assertFalse(
+            pipe.detail_signal("The items are blue. An unrelated note is unclear.")[1]
+        )
+        self.assertFalse(
+            pipe.detail_signal("NEED_MORE\nThis slide has no relevant connections.")[1]
+        )
+
+    async def test_winding_path_survives_return_to_whole_page_in_both_orientations(
+        self,
+    ):
+        self.reader.valves.VISION_MAX_IMAGE_EDGE = 1600
+        vertices = [
+            (12, 40),
+            (12, 3),
+            (97, 3),
+            (97, 96),
+            (16, 96),
+            (16, 70),
+            (55, 40),
+            (70, 70),
+        ]
+        for width, height in [(800, 450), (450, 800)]:
+            with Image.new("RGB", (width, height), "white") as im:
+                points = [(x * width // 100, y * height // 100) for x, y in vertices]
+                ImageDraw.Draw(im).line(points, fill=(88, 157, 157), width=4)
+                pdf = io.BytesIO()
+                im.save(pdf, "PDF", quality=99, subsampling=0)
+
+            def render(snapshot, row, valves, pixels, region):
+                with render_pdf(pdf.getvalue(), 1, pixels, region) as page:
+                    return pipe.full_slide(page)
+
+            self.provider.reset_mock()
+            self.provider.side_effect = [
+                self.tool({"resolution": 1024}),
+                self.reply("PARTIAL_ANSWER\nDETAIL [8,30,72,75]\nSome labels."),
+                self.reply("The arrow goes off-screen."),
+                self.reply("Resolved [S1]."),
+            ]
+            with patch.object(self.m, "source_image", side_effect=render):
+                result = await self.ask()
+            self.assertIn("whole source page", result)
+            with self.decode_image(self.sent_images()[0]) as page:
+                self.assertEqual(page.size, (2 * width, 2 * height))
+                for (x1, y1), (x2, y2) in zip(points, points[1:]):
+                    for j in range(1, 10):
+                        x = round(2 * (x1 + (x2 - x1) * j / 10))
+                        y = round(2 * (y1 + (y2 - y1) * j / 10))
+                        r, g, b = page.getpixel((x, y))
+                        self.assertGreater(min(g, b) - r, 30)
+
+    async def test_fallback_keeps_both_crops_and_avoids_repeating_rejection(self):
+        self.reader.valves.HIGH_DETAIL_RETRIES = 3
+        self.provider.side_effect = [
+            self.tool({}),
+            self.reply("PARTIAL_ANSWER\nDETAIL [5,5,18,21]\nOne match."),
+            self.reply("PARTIAL_ANSWER\nDETAIL [78,8,95,20]\nTwo matches."),
+            NS(status_code=422, body=b"SECRET"),
+            self.reply("PARTIAL_ANSWER\nDETAIL [15,76,39,80]\nThree matches."),
+            self.reply("Checked [S1]."),
+        ]
+        result = await self.ask()
+        self.assertIn("Checked", result)
+        self.assertNotIn("SECRET", result)
+        self.assertEqual(
+            [len(self.sent_images(i)) for i in range(1, 6)], [1, 2, 3, 1, 1]
+        )
+        self.assertIn(
+            "close-up [1.0, 1.0, 22.0, 25.0]% + close-up [74.0, 4.0, 99.0, 24.0]%",
+            result,
+        )
+        with self.decode_image(self.sent_images(4)[0]) as panel:
+            self.assertGreater(panel.getpixel((20, 20))[0], 230)
+            self.assertGreater(panel.getpixel((20, 1500))[0], 230)
+            self.assertGreater(panel.getpixel((20, panel.height - 5))[2], 230)
+        self.assertEqual(self.reader.valves.VISION_MAX_IMAGE_EDGE, 4800)
+
+    async def test_budget_preflights_the_sum_and_keeps_detail_before_context(self):
+        self.reader.valves.HIGH_DETAIL_IMAGE_MIB = 1
+        self.provider.side_effect = [
+            self.tool({}),
+            self.reply("PARTIAL_ANSWER\nDETAIL [15,10,30,25]\nOne fact."),
+            self.reply("Found [S1]."),
+        ]
+        with (
+            Image.effect_noise((960, 540), 40) as noise,
+            Image.new("RGB", (800, 280), "blue") as crop,
+        ):
+            overview = pipe.full_slide(noise)
+            zoom = pipe.full_slide(crop)
+        with patch.object(self.m, "source_image", side_effect=[overview, zoom]):
+            result = await self.ask()
+        self.assertIn("Found [S1]", result)
+        self.assertIn("fitted from", result)
+        self.assertEqual(self.provider.await_count, 3)
+        page, detail = self.sent_images()
+        self.assertEqual(detail, zoom)
+        self.assertNotEqual(page, overview)
+        parts = self.provider.await_args.args[1]["messages"][0]["content"]
+        self.assertLessEqual(pipe.detail_bytes(parts), 1048576)
+        self.assertEqual(pipe.png_dimensions(overview), (960, 540))
+        self.assertEqual(self.sent_images(1)[0], overview)
+        self.assertIs(pipe.fit_detail(parts, 0), parts)
+        self.assertIs(pipe.fit_detail(parts, 1048576), parts)
 
     async def test_cutoff_after_zoom_shows_both_edges_and_shared_landmarks(self):
         self.folder()
         self.provider.side_effect = [
             self.tool({"resolution": 1600}),
             self.reply("PARTIAL_ANSWER\nDETAIL [0,0,30,40]\nOne side only."),
-            self.reply("The right half is cut off in the supplied detail."),
+            self.reply("NEED_MORE\nDETAIL OVERLAP\nThe right half is cut off."),
             self.reply("Both sides are visible [S1]."),
         ]
         result = await self.ask()
@@ -405,11 +566,11 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("PRIVATE", result + str(self.provider.await_args_list))
         self.assertNotIn("SECRET", result + str(self.provider.await_args_list))
         with self.decode_image(self.sent_images(3)[0]) as panel:
-            self.assertLessEqual(max(panel.size), 2400)
+            self.assertLessEqual(max(panel.size), 3200)
             self.assertGreater(panel.getpixel((20, 20))[0], 230)
-            self.assertGreater(panel.getpixel((900, 20))[2], 230)
-            self.assertGreater(panel.getpixel((20, 520))[0], 230)
-            self.assertGreater(panel.getpixel((panel.width - 10, 520))[2], 230)
+            self.assertGreater(panel.getpixel((1800, 20))[2], 230)
+            self.assertGreater(panel.getpixel((20, 1240))[0], 230)
+            self.assertGreater(panel.getpixel((panel.width - 10, 1240))[2], 230)
 
     async def test_high_can_turn_a_text_request_for_detail_into_a_read(self):
         self.provider.side_effect = [
@@ -620,7 +781,11 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
             self.reply("Resolved [S1]."),
         ]
         self.assertIn("Resolved", await self.ask())
-        self.assertEqual(self.sent_images()[1], self.sent_images(-2)[1])
+        self.assertEqual(len(self.sent_images()), 1)
+        with self.decode_image(self.sent_images()[0]) as page:
+            self.assertEqual(page.size, (4800, 2400))
+            self.assertGreater(page.getpixel((8, 8))[0], 230)
+            self.assertGreater(page.getpixel((4700, 8))[2], 230)
         im = Image.new("RGB", (80, 160), "red")
         review = pipe.SourceReview(
             None,

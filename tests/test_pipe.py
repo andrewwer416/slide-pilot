@@ -168,6 +168,7 @@ class StandalonePipe(unittest.TestCase):
             lookup.assert_awaited_once_with("PRIVATE_ID")
             self.assertIn("VISION_MAX_TOKENS=50000", out)
             self.assertIn("VISION_MAX_IMAGE_EDGE=4800px", out)
+            self.assertIn("HIGH_DETAIL_IMAGE_MIB=4", out)
             self.assertIn("max_tokens=2048", out)
             self.assertIn("max_completion_tokens=4096", out)
             self.assertIn("stop", out)
@@ -201,6 +202,7 @@ class StandalonePipe(unittest.TestCase):
         self.assertEqual(model.valves.VISION_MODEL, "vision")
         self.assertEqual(model.valves.EMBED_MODEL, "nemotron")
         self.assertEqual(model.valves.HIGH_MAX_SLIDES, 3)
+        self.assertEqual(model.valves.HIGH_DETAIL_IMAGE_MIB, 4)
         self.assertEqual(
             set(model.valves.model_dump()),
             {
@@ -220,6 +222,7 @@ class StandalonePipe(unittest.TestCase):
                 "RERANK_TIMEOUT_SECONDS",
                 "HIGH_MAX_SLIDES",
                 "HIGH_DETAIL_RETRIES",
+                "HIGH_DETAIL_IMAGE_MIB",
                 "HIGH_TIMEOUT_SECONDS",
                 "HIGH_REASONING_EFFORT",
             },
@@ -280,7 +283,7 @@ class StandalonePipe(unittest.TestCase):
         self.assertNotIn("diagram", row)
         self.assertNotIn("boxes", row)
         code = (self.root / "demo.py").read_text()
-        self.assertIn("version: 3.2.0", code)
+        self.assertIn("version: 3.3.0", code)
         for legacy in [
             "zoom_slide",
             "AUTO_ZOOM",
