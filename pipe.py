@@ -1,7 +1,7 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 1.5.1
+version: 1.5.2
 """
 
 import asyncio
@@ -332,6 +332,32 @@ class VisionFailure(ValueError):
         self.retry_simpler = retry_simpler
 
 
+class MissingAnswer(VisionFailure):
+    """Carry only finish metadata. Never retain or relay reasoning text."""
+
+    def __init__(self, finish, usage, max_tokens):
+        usage = usage if isinstance(usage, dict) else {}
+        counts = usage.get("completion_tokens_details")
+        counts = counts if isinstance(counts, dict) else {}
+        tokens = usage.get("completion_tokens")
+        self.truncated = finish == "length"
+        reason = finish if finish in ("stop", "length", "tool_calls") else "unknown"
+        stats = [f"finish_reason={reason}"]
+        if max_tokens:
+            stats.append(f"requested max_tokens={max_tokens}")
+        if type(tokens) is int and 0 <= tokens <= 10**9:
+            stats.append(f"completion_tokens={tokens}")
+        reasoning = counts.get("reasoning_tokens")
+        if type(reasoning) is int and 0 <= reasoning <= 10**9:
+            stats.append(f"reasoning_tokens={reasoning}")
+        description = (
+            "The model hit its output limit."
+            if self.truncated
+            else "The model returned reasoning but no final text."
+        )
+        super().__init__(description + " " + ", ".join(stats) + ".")
+
+
 def provider_failure(status, detail):
     # Look for common provider signals locally. Never echo the body, model
     # output, exception text, URLs, credentials, headers or chat input.
@@ -398,7 +424,9 @@ def provider_failure(status, detail):
     )
 
 
-async def read_slides(request, user, model, messages, tool=None):
+async def read_slides(
+    request, user, model, messages, tool=None, max_tokens=0, low_reasoning=False
+):
     from open_webui.utils.chat import generate_chat_completion
 
     info = request.app.state.MODELS.get(model)
@@ -411,6 +439,10 @@ async def read_slides(request, user, model, messages, tool=None):
             "Choose the underlying server-hosted vision model in VISION_MODEL."
         )
     payload = {"model": model, "messages": messages, "temperature": 0, "stream": False}
+    if max_tokens:
+        payload["max_tokens"] = max_tokens
+    if low_reasoning:
+        payload["reasoning_effort"] = "low"
     if tool:
         payload.update(tools=[tool], tool_choice="auto")
     try:
@@ -438,15 +470,16 @@ async def read_slides(request, user, model, messages, tool=None):
             "No chat completion returned. Check the vision endpoint and response format."
         )
     choice = choices[0]
-    if choice.get("finish_reason") == "length":
-        raise VisionFailure(
-            "The model hit its output limit. Check the generation and reasoning token budget."
-        )
-    if choice.get("finish_reason") == "content_filter":
+    finish = choice.get("finish_reason")
+    if finish == "content_filter":
         raise VisionFailure("The provider filtered the response.")
     message = choice.get("message")
     if not isinstance(message, dict):
         raise VisionFailure("The vision response had no assistant message.")
+    if message.get("refusal"):
+        raise VisionFailure("The model declined this request.")
+    if finish == "length":
+        raise MissingAnswer(finish, response.get("usage"), max_tokens)
     content = message.get("content")
     if isinstance(content, list):
         content = "\n".join(
@@ -460,12 +493,8 @@ async def read_slides(request, user, model, messages, tool=None):
     if not message.get("tool_calls") and (
         not isinstance(content, str) or not content.strip()
     ):
-        if message.get("refusal"):
-            raise VisionFailure("The model declined this request.")
         if message.get("reasoning_content") or message.get("reasoning"):
-            raise VisionFailure(
-                "The model returned reasoning but no final text. Check its token budget and chat template."
-            )
+            raise MissingAnswer(finish, response.get("usage"), max_tokens)
         raise VisionFailure(
             "The model returned no final text or tool call. Check the vision model's chat template."
         )
@@ -497,11 +526,23 @@ def crop_batch(snapshot, chosen, available, requests, used_ids):
 
 
 async def inspect_slides(
-    request, user, model, snapshot, chosen, views, question, auto, native, progress
+    request,
+    user,
+    model,
+    snapshot,
+    chosen,
+    views,
+    question,
+    auto,
+    native,
+    progress,
+    max_tokens=0,
+    low_reasoning=False,
 ):
     available = {f"S{i}": (i, None) for i in range(1, len(chosen) + 1)}
     rounds, used_ids = [], set()
     notice = ""
+    final_retry = False
     numbers = ", ".join(str(row["slide"]) for row in chosen)
     await progress(f"Reading {'slide' if len(chosen) == 1 else 'slides'} {numbers}")
     # A rejected tool schema also consumes a request. No retry can repeat search.
@@ -511,8 +552,18 @@ async def inspect_slides(
         )
         messages = vision_messages(question, views, chosen, rounds, native, remaining)
         tool = zoom_tool(available) if native and remaining else None
+        if final_retry:
+            messages[-1]["content"].append(
+                words(
+                    "Give a concise final answer in the assistant message with slide citations. "
+                    "Start with the supported result. For uncertain details, say what is unclear. "
+                    "Do not include analysis or request more images."
+                )
+            )
         try:
-            message = await read_slides(request, user, model, messages, tool)
+            message = await read_slides(
+                request, user, model, messages, tool, max_tokens, low_reasoning
+            )
         except VisionFailure as exc:
             images = sum(
                 part.get("type") == "image_url"
@@ -528,6 +579,24 @@ async def inspect_slides(
                 else "plain vision"
             )
             step = f"Request {attempt + 1} · {mode} · {images} {'image' if images == 1 else 'images'}"
+            if isinstance(exc, MissingAnswer):
+                if auto and not final_retry and attempt < MAX_ZOOMS:
+                    # Keep every selected view, discard tool history and ask once
+                    # for the final answer. Respect any explicit administrator cap.
+                    auto = native = False
+                    final_retry = True
+                    await progress("Retrying for a concise final answer")
+                    notice += f"{step} · {exc} Retried without tools.\n\n"
+                    continue
+                hint = (
+                    "Check VISION_MAX_TOKENS and the provider's generation limit."
+                    if exc.truncated
+                    else "Check the vision provider's chat template and reasoning parser."
+                )
+                raise VisionFailure(
+                    f"Slide reading failed. {step} · {exc} {hint}"
+                    + ("\n\n" + notice.strip() if notice else "")
+                ) from None
             if (
                 exc.retry_simpler
                 and attempt < MAX_ZOOMS
@@ -570,11 +639,10 @@ async def inspect_slides(
             rounds.append(batch)
             continue
         answer = message["content"].strip()
-        if (
-            remaining
-            and not rounds
-            and (targets := detail_targets(answer, len(chosen)))
-        ):
+        targets = (
+            detail_targets(answer, len(chosen)) if remaining and not rounds else set()
+        )
+        if targets:
             # Compatibility for models which describe unreadability without
             # requesting a rectangle. Use one final overlapping view pass.
             await progress("Checking overlapping views for finer detail")
@@ -601,6 +669,15 @@ class Pipe:
         VISION_MODEL: str = Field(
             default="",
             description="Exact model ID of an approved vision model already connected in Open WebUI.",
+        )
+        VISION_MAX_TOKENS: int = Field(
+            default=8192,
+            ge=0,
+            description="Maximum completion tokens requested per vision call, including reasoning where applicable. Zero leaves the limit to the provider.",
+        )
+        LOW_REASONING: bool = Field(
+            default=False,
+            description="Request reasoning_effort=low. Enable only if your vision provider supports this OpenAI-compatible parameter.",
         )
         EMBED_MODEL: str = Field(
             default="",
@@ -785,6 +862,8 @@ class Pipe:
                 auto,
                 self.valves.NATIVE_TOOLS,
                 progress,
+                self.valves.VISION_MAX_TOKENS,
+                self.valves.LOW_REASONING,
             )
         except VisionFailure as exc:
             return notice + str(exc)

@@ -1,5 +1,6 @@
 """Build the actual import file and exercise the Pipe without a running Open WebUI."""
 
+import ast
 import asyncio
 import base64
 import importlib.util
@@ -170,6 +171,8 @@ class StandalonePipe(unittest.TestCase):
         self.build(True)
         py = self.root / "demo.py"
         expected = py.read_text()
+        # --refresh compiles the inlined code on the packaging host.
+        ast.parse(expected, feature_version=(3, 6))
         py.write_text("raise RuntimeError('never execute old code')\n" + expected)
         for source in [py, self.root / "demo.json"]:
             original = source.read_bytes()
@@ -195,6 +198,8 @@ class StandalonePipe(unittest.TestCase):
         two=False,
         native=True,
         emitter=None,
+        max_tokens=None,
+        low_reasoning=False,
     ):
         # Hostile, unsupported or stale extraction data must never affect the
         # model, the first view, or user-visible fallback text.
@@ -206,6 +211,9 @@ class StandalonePipe(unittest.TestCase):
         model.valves.EMBED_MODEL = "nemotron"
         model.valves.AUTO_ZOOM = auto
         model.valves.NATIVE_TOOLS = native
+        if max_tokens is not None:
+            model.valves.VISION_MAX_TOKENS = max_tokens
+        model.valves.LOW_REASONING = low_reasoning
         if two:
             rows = module.library()["slides"]
             rows.append(dict(rows[0], slide=7))
@@ -423,10 +431,12 @@ class StandalonePipe(unittest.TestCase):
             (TimeoutError("secret"), "timed out"),
         ]:
             with self.subTest(expected=expected):
-                out, requests, _ = self.ask_with_responses([reply], two=True)
+                out, requests, _ = self.ask_with_responses(
+                    [reply], two=True, auto=False
+                )
                 self.assertEqual(len(requests), 1)
                 self.assertIn(expected, out)
-                self.assertIn("Request 1 · native tools · 2 images", out)
+                self.assertIn("Request 1 · plain vision · 2 images", out)
                 self.assertNotIn("secret", out)
         out, requests, _ = self.ask_with_responses(
             [{"error": {"message": "unexpected tool_choice secret"}}, "Recovered [S1]."]
@@ -546,3 +556,64 @@ class StandalonePipe(unittest.TestCase):
         self.assertEqual((len(inputs), embeds), (1, 0))
         self.assertIn("overlapping detail", str(inputs[0]))
         self.assertNotIn("tools", inputs[0])
+
+    def test_token_controls_and_private_reasoning(self):
+        hidden = {"content": None, "reasoning_content": "secret"}
+        result, requests, embeds = self.ask_with_responses([hidden, "Answer [S1]"])
+        self.assertIn("Answer [S1]", result)
+        self.assertEqual(embeds, 1)
+        self.assertNotIn("secret", result + str(requests))
+        self.assertEqual([p["max_tokens"] for p in requests], [8192, 8192])
+        self.assertTrue(all("reasoning_effort" not in p for p in requests))
+        self.assertNotIn("tools", requests[1])
+        self.assertNotIn("zoom_slide", str(requests[1]))
+        self.assertEqual(self.pictures(requests[0]), self.pictures(requests[1]))
+        result, requests, _ = self.ask_with_responses(
+            [self.zoom(), hidden, "OK [S1]"], max_tokens=16384, low_reasoning=True
+        )
+        self.assertEqual(len(requests), 3)
+        self.assertTrue(
+            all(
+                p["max_tokens"] == 16384 and p["reasoning_effort"] == "low"
+                for p in requests
+            )
+        )
+        self.assertEqual(self.pictures(requests[1]), self.pictures(requests[2]))
+        self.assertEqual(len(requests[2]["messages"]), 1)
+        self.assertNotIn("secret", str(requests) + result)
+        result, requests, _ = self.ask_with_responses(
+            [hidden], auto=False, max_tokens=0
+        )
+        self.assertEqual(len(requests), 1)
+        self.assertNotIn("max_tokens", requests[0])
+        self.assertIn("no final text", result)
+
+    def test_missing_answer_reports_finish_and_usage_once(self):
+        for reason, hint in [("length", "output limit"), ("stop", "no final text")]:
+            msg = {
+                "choices": [
+                    {
+                        "finish_reason": reason,
+                        "message": {"content": "", "reasoning": "secret"},
+                    }
+                ],
+                "usage": {
+                    "completion_tokens": 256,
+                    "completion_tokens_details": {"reasoning_tokens": 255},
+                },
+            }
+            out, requests, embeds = self.ask_with_responses([msg, msg], native=False)
+            self.assertEqual((len(requests), embeds), (2, 1))
+            self.assertIn(hint, out)
+            self.assertIn("finish_reason=" + reason, out)
+            self.assertIn("completion_tokens=256", out)
+            self.assertIn("reasoning_tokens=255", out)
+            self.assertNotIn("secret", out + str(requests))
+        out, requests, _ = self.ask_with_responses([msg], "Overview: Read slide 3")
+        self.assertEqual(len(requests), 1)
+        self.assertIn("requested max_tokens=8192", out)
+        out, requests, _ = self.ask_with_responses(
+            [{"content": None, "refusal": "private", "reasoning": "secret"}]
+        )
+        self.assertIn("declined", out)
+        self.assertEqual(len(requests), 1)

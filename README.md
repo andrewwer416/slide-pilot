@@ -19,7 +19,7 @@ Ask the question normally. With **AUTO_ZOOM** enabled, the Pipe retrieves the sl
 
 **What users see.** The [live status](docs/zoom-live.png) shows search, reading and each zoom in the current chat. Expand [Slide inspection details](docs/zoom-details.png) beneath the answer to see which regions the model inspected. The screenshots show a real Open WebUI session with a simulated provider. Slide Pilot runs the zoom tool inside the Pipe and reports it through [Open WebUI status events](https://docs.openwebui.com/features/extensibility/plugin/development/reserved-args/). It needs no additional Open WebUI Tool or MCP server. A client without a live event connection still receives the final inspection details.
 
-**Update just the Function.** If you already have a 1.5.0 package and your slides have not changed, update `package_model.py`, `pipe.py` and `slide_core.py` together. Run the following from the project directory, substituting your actual package filename.
+**Update just the Function.** If you already have a 1.5.x package and your slides have not changed, update `package_model.py`, `pipe.py` and `slide_core.py` together. Run the following from the project directory, substituting your actual package filename.
 
 ```sh
 python3 package_model.py --refresh data/packages/slide_pilot_vision.py
@@ -61,6 +61,12 @@ Use a real filename and slide number from `List decks`. Try `In routing.pptx sli
 | `Show connections in routing.pptx slide 2 for Saffron` | Only this explicit diagnostic displays native PowerPoint connector candidates. It uses neither model. Geometry matches are partial and require verification. The bar classifier has been removed. |
 
 ### If the title works but a harder question fails
+
+If the vision model returns reasoning with no final answer, open **Admin Panel → Functions → Slide Pilot → Valves**. Version 1.5.2 requests **8,192 completion tokens** per vision call by default. Adjust **VISION_MAX_TOKENS** for the registered provider. Set it to `0` to omit the limit. This setting applies to the inner vision call, including zoom requests. It leaves embedding and indexing settings unchanged. [Open WebUI can translate the parameter name](https://docs.openwebui.com/getting-started/quick-start/connect-a-provider/starting-with-openai-compatible/) before forwarding it.
+
+- **finish_reason=length** means the provider reported truncation. Try `16384` if the service supports it and the context has room for the images and answer. If the gateway rejects the larger request, lower the limit.
+- **finish_reason=stop** with no final text does not establish a token shortage. Check the provider's chat template, reasoning parser and stop settings. **LOW_REASONING** is off by default. Enable it only for a vision endpoint that accepts `reasoning_effort=low`.
+- With **AUTO_ZOOM** enabled, an incomplete answer can trigger one final, concise request using the existing images without tools, within the three-request limit. The Pipe keeps private reasoning out of the retry and the chat. `Overview:` and `Zoom:` stay single-request checks.
 
 Pin the **same slide** and use the **same question** with and without `Overview:`. Changing the question at the same time makes it harder to isolate the failure. If only the overview works, inspect which request failed and how many images were sent. If the overview fails too, focus on the vision response before adjusting retrieval. The error reports the request number, format, image count, HTTP status when available and a short explanation. A longer wait alone cannot identify a timeout. Share only the diagnostic line when troubleshooting, never private slides, tokens or gateway logs.
 
