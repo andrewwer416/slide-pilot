@@ -76,6 +76,18 @@ def function_code(data):
     return code
 
 
+def reader_code():
+    """Inline the same inspection code without any local data or configuration."""
+    source = (HERE / "reader.py").read_text()
+    reader = source[source.index("def extract_library(") :]
+    base = function_code("").replace(
+        "title: Slide Pilot\n", "title: Slide Pilot Reader\n", 1
+    )
+    code = base + "\n\nSlidePilot = Pipe\n\n\n" + reader
+    compile(code, "slide_pilot_reader.py", "exec")
+    return code
+
+
 def refresh(source):
     """Reuse only the data literal. Never run or import the old Function."""
     if not source.is_file() or source.suffix not in (".py", ".json"):
@@ -119,12 +131,15 @@ def refresh(source):
 
 
 def export(root, target, name, identifier):
-    import documents
-
     payload = json.dumps(
         snapshot(root), separators=(",", ":"), allow_nan=False
     ).encode()
     code = function_code(base64.b64encode(zlib.compress(payload, 6)).decode())
+    write_package(target, name, identifier, code)
+
+
+def write_package(target, name, identifier, code):
+    target.parent.mkdir(parents=True, exist_ok=True)
     obj = {
         "id": identifier,
         "name": name,
@@ -138,8 +153,13 @@ def export(root, target, name, identifier):
         "created_at": 0,
         "updated_at": 0,
     }
-    documents.write_json(target.with_suffix(".json"), [obj])
-    documents.atomic(target.with_suffix(".py"), code.encode())
+    for suffix, content in [
+        (".json", json.dumps([obj], ensure_ascii=False)),
+        (".py", code),
+    ]:
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
+            f.write(content.encode())
+        Path(f.name).replace(target.with_suffix(suffix))
     print(
         f"Import {target.name}.json in Admin > Functions. Treat the entire file as sensitive."
     )
@@ -167,7 +187,22 @@ def main():
         type=Path,
         help="Rebuild only the Function code around an existing Slide Pilot .py or .json snapshot.",
     )
+    parser.add_argument(
+        "--reader",
+        action="store_true",
+        help="Build a small Reader for an existing active Slide Pilot Function.",
+    )
     args = parser.parse_args()
+    if args.reader:
+        if args.sample or args.hybrid or args.refresh or args.id or args.name:
+            parser.error("Use --reader by itself.")
+        write_package(
+            Path("data/reader/slide_pilot_reader"),
+            "Slide Pilot Reader",
+            "slide_pilot_reader",
+            reader_code(),
+        )
+        return
     if args.refresh:
         if args.sample or args.hybrid or args.id or args.name:
             parser.error("Use --refresh by itself with a packaged Function file.")

@@ -2,6 +2,9 @@
 # Build an Open WebUI Function with the existing Slide Pilot image.
 set -eu
 cd "$(dirname "$0")"
+if [ "$#" = 1 ] && [ "$1" = "--reader" ]; then
+    exec python3 package_model.py --reader
+fi
 engine="${ENGINE:-docker}"
 if ! command -v "$engine" >/dev/null 2>&1; then engine=podman; fi
 image="${SLIDE_PILOT_IMAGE:-localhost/slide-pilot:latest}"

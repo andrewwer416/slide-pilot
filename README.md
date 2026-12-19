@@ -2,6 +2,20 @@
 
 Slide Pilot appears in your existing Open WebUI model picker as a [Pipe Function](https://docs.openwebui.com/reference/plugins/functions/). It uses a vision model already connected to that server, such as Inkling 2 Mini. One JSON file contains the Python Function and a snapshot of the slides. No separate Slide Pilot server, UI, port or model weights are needed.
 
+## Already have a large Slide Pilot Function installed?
+
+Leave your original Function enabled. [Download Slide Pilot Reader](dist/slide_pilot_reader.json) with **Download raw file**. This optional companion is about 65 KB and contains no deck data. It appears as a second model so you can test new code without resaving the original Function. Tested on Open WebUI v0.13.4-slim with a 1.5.3 source and simulated providers.
+
+1. Import `slide_pilot_reader.json` in **Admin Panel → Functions → Import JSON**. Review the Python source before accepting. Keep the Reader's allowlist empty until you set access.
+2. In the Reader's **Valves**, set `SOURCE_ID` to the original Function ID, such as `slide_pilot_vision`. Use the original JSON filename without `.json` if you kept the generated filename. The model display name and Inkling ID will not work here. Save and enable the Reader.
+3. In **Admin Panel → Settings → Models**, restrict **Slide Pilot Reader** to your test accounts. Return to its **Valves** and set `ALLOWED_USERS` to your own Open WebUI ID or verified email. Access to the original model and membership in its allowlist are also required. The Reader inherits the original model IDs, token budget and tool settings.
+4. Pick **Slide Pilot Reader** in a new chat. Send `List decks` and verify the file and slide number. Then try `In YourDeck.pptx slide 2, <same question>`. The first read loads the library. An approved admin can verify the loaded version and settings with `Check vision settings`.
+5. To test a particular area in one vision call use `Crop 20,10,70,90: In YourDeck.pptx slide 2, <same question>`. The four percentages are left, top, right and bottom, measured from the upper left. Include the entire feature and its labels. The model sees only that rectangle. Expand **Slide inspection details** to verify the crop.
+
+**Reader defaults.** `SINGLE_IMAGE` selects one slide and sends one image per request, up to 1,200 pixels on the long edge. A model-requested crop replaces the overview. When the model reports unreadable detail without requesting a crop, the Reader uses slide text locations matching the question or a central crop if none match. Text locations guide the crop only. Check the reported bounds. A crop can lose context or still be unreadable. Turn off `SINGLE_IMAGE` for two-slide comparisons and overlapping views. `VISION_TIMEOUT_SECONDS` defaults to 60 per vision request. A timeout stops further attempts. Server-side generation may continue after cancellation. Search and loading time are separate.
+
+**Library access.** The Reader uses Open WebUI's internal APIs to check the active original Function and read its saved snapshot. It never executes the original source. It checks access each turn and caches one decoded library per worker when Function version IDs are available. Allow memory for this copy and the first load. Replacing the original package updates the library. Disabling the original blocks new Reader requests. Use the original Function if your server lacks the required APIs. For code-only Reader updates run `python3 package_model.py --reader` and replace only the Reader's code with `data/reader/slide_pilot_reader.py`.
+
 ## Try it with seven sample slides
 
 1. Download [slide_pilot_demo.json](dist/slide_pilot_demo.json) using **Download raw file** and transfer it to the computer with an admin browser session. Only the two synthetic decks are included. The demo needs no Docker build or embedding endpoint.
@@ -56,7 +70,8 @@ Use a real filename and slide number from `List decks`. Try `In routing.pptx sli
 | Prompt | Effect |
 |---|---|
 | `Overview: In routing.pptx slide 2, where does Saffron route a label mismatch?` | One overview of the specified slide and one vision request. No search, extra crops, tool fields or zoom instructions. |
-| `Zoom: In routing.pptx slide 2, where does Saffron route a label mismatch?` | Forces an overview and two overlapping halves in one request on a single slide. Use a normal question for model-directed zoom. |
+| `Zoom: In routing.pptx slide 2, where does Saffron route a label mismatch?` | One request with a single focused crop in single-image mode. Otherwise sends an overview plus two overlapping halves together. |
+| `Crop 20,10,70,90: In routing.pptx slide 2, what is visible?` | One explicit crop in both modes. Supply left, top, right and bottom as whole percentages. |
 | `Keywords: At Canyon depot, where does Saffron route a label mismatch?` | Skips the query embedding for this turn. Visual tools remain available. |
 | `Show connections in routing.pptx slide 2 for Saffron` | Only this explicit diagnostic displays native PowerPoint connector candidates. It uses neither model. Geometry matches are partial and require verification. The bar classifier has been removed. |
 
@@ -70,7 +85,7 @@ Use a real filename and slide number from `List decks`. Try `In routing.pptx sli
 
 - **finish_reason=length** means the provider reported truncation. Try `16384` if the service supports it and the context has room for the images and answer. If the gateway rejects the larger request, lower the limit.
 - **finish_reason=stop** with no final text does not establish a token shortage. Check the provider's chat template, reasoning parser and stop settings. **LOW_REASONING** is off by default. Enable it only for a vision endpoint that accepts `reasoning_effort=low`.
-- With **AUTO_ZOOM** enabled, an incomplete answer can trigger one final, concise request using the existing images without tools, within the three-request limit. The Pipe keeps private reasoning out of the retry and the chat. `Overview:` and `Zoom:` stay single-request checks.
+- With **AUTO_ZOOM** enabled, a reasoning-only response can trigger one concise retry without tools. If that response reports illegible details, version 1.5.4 can use the remaining request for a crop. The Pipe keeps private reasoning out of the retry and the chat. `JSON zoom` in an error describes the request format. Look for `Zoomed (JSON)`, `Single crop` or `Checked overlapping views` to verify an actual crop. `Overview:`, `Zoom:` and `Crop …:` stay single-request checks.
 
 Pin the **same slide** and use the **same question** with and without `Overview:`. Changing the question at the same time makes it harder to isolate the failure. If only the overview works, inspect which request failed and how many images were sent. If the overview fails too, focus on the vision response before adjusting retrieval. The error reports the request number, format, image count, HTTP status when available and a short explanation. A longer wait alone cannot identify a timeout. Share only the diagnostic line when troubleshooting, never private slides, tokens or gateway logs.
 

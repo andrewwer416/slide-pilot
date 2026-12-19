@@ -1,7 +1,7 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 1.5.3
+version: 1.5.4
 """
 
 import asyncio
@@ -17,6 +17,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from slide_core import (
+    INSTRUCTION,
     detail_targets,
     diagram_report,
     embedding_payload,
@@ -28,6 +29,7 @@ from slide_core import (
     prepare_views,
     question_parts,
     rank_slides,
+    region,
     validate_answer,
     vllm_path,
     words,
@@ -37,9 +39,13 @@ from slide_core import (
 SNAPSHOT = ""
 
 
+def decode_snapshot(data):
+    return json.loads(zlib.decompress(base64.b64decode(data, validate=True)))
+
+
 @lru_cache(maxsize=1)
 def library():
-    return json.loads(zlib.decompress(base64.b64decode(SNAPSHOT, validate=True)))
+    return decode_snapshot(SNAPSHOT)
 
 
 def last_question(body):
@@ -187,7 +193,7 @@ def zoom_requests(message, remaining):
     return result
 
 
-def zoom_slide(snapshot, chosen, source, parent, box):
+def zoom_slide(snapshot, chosen, source, parent, box, limit=1600):
     """Map a relative crop to original pixels, even when zooming inside a zoom."""
     row = chosen[source - 1]
     raw = base64.b64decode(snapshot["images"][row["image"]], validate=True)
@@ -203,18 +209,53 @@ def zoom_slide(snapshot, chosen, source, parent, box):
         if min(w, h) < 8 or rect == (x, y, r, b):
             raise InvalidZoom()
         crop = im.crop(rect).convert("RGB")
-        scale = min(4, 1600 / max(w, h))
+        scale = min(4, limit / max(w, h))
         if scale > 1:
             crop = crop.resize(
                 (round(w * scale), round(h * scale)), Image.Resampling.LANCZOS
             )
         bounds = [round(100 * v / n, 2) for v, n in zip(rect, im.size * 2)]
-        return rect, bounds, image_url(crop, 1600)
+        return rect, bounds, image_url(crop, limit)
 
 
-def vision_messages(question, views, chosen, rounds, native, remaining):
+def focus_view(snapshot, row, question, box=None):
+    """One bounded crop. A matching text box can locate pixels but supplies no answer."""
+    kind = "manual"
+    if box is None:
+        with Image.open(
+            io.BytesIO(
+                base64.b64decode(snapshot["images"][row["image"]], validate=True)
+            )
+        ) as im:
+            query = re.sub(re.escape(row["deck"]), "", question, flags=re.I)
+            query = re.sub(r"\bslide\s*#?\s*\d+\b", "", query, flags=re.I)
+            rect = region(im, row["boxes"], query)
+            if rect and rect != (0, 0, *im.size):
+                kind = "matched labels"
+                box = [100 * v / n for v, n in zip(rect, im.size * 2)]
+            else:
+                kind = "center"
+                box = [12.5, 12.5, 87.5, 87.5]
+    _, bounds, url = zoom_slide(snapshot, [row], 1, None, box, limit=1200)
+    label = f"crop at {bounds}% of full slide (left, top, right, bottom)"
+    notice = f"Single crop ({kind}) · [S1] · {bounds}% (left, top, right, bottom)"
+    return [[(label, url)]], notice
+
+
+def vision_messages(question, views, chosen, rounds, native, remaining, single=False):
     """Send images in user content so providers need only text for tool results."""
-    parts = question_parts(question, views, chosen)
+    if single and rounds:
+        # A fresh multimodal request avoids accumulating all prior images.
+        item = rounds[-1][0]
+        parts = [
+            words(INSTRUCTION),
+            words(item["label"] + f" · slide number {chosen[0]['slide']}"),
+            picture(item["url"]),
+            words("Question: " + question),
+        ]
+        rounds = []
+    else:
+        parts = question_parts(question, views, chosen)
     messages = [{"role": "user", "content": parts}]
     for batch in rounds:
         if native:
@@ -332,6 +373,10 @@ class VisionFailure(ValueError):
         self.retry_simpler = retry_simpler
 
 
+class VisionTimeout(VisionFailure):
+    """A provider timeout is terminal, including during automatic zoom."""
+
+
 class MissingAnswer(VisionFailure):
     """Carry only finish metadata. Never retain or relay reasoning text."""
 
@@ -446,6 +491,8 @@ async def vision_settings(request, valves):
         f"VISION_MAX_TOKENS={valves.VISION_MAX_TOKENS}"
         + (" (omitted)" if not valves.VISION_MAX_TOKENS else ""),
         f"LOW_REASONING={valves.LOW_REASONING}",
+        f"SINGLE_IMAGE={valves.SINGLE_IMAGE}",
+        f"VISION_TIMEOUT_SECONDS={valves.VISION_TIMEOUT_SECONDS}",
     ]
     model = valves.VISION_MODEL.strip()
     if not model:
@@ -499,7 +546,14 @@ async def vision_settings(request, valves):
 
 
 async def read_slides(
-    request, user, model, messages, tool=None, max_tokens=0, low_reasoning=False
+    request,
+    user,
+    model,
+    messages,
+    tool=None,
+    max_tokens=0,
+    low_reasoning=False,
+    timeout=0,
 ):
     from open_webui.utils.chat import generate_chat_completion
 
@@ -513,9 +567,12 @@ async def read_slides(
         payload.update(tools=[tool], tool_choice="auto")
     requested_limit = payload.get("max_tokens")
     try:
-        response = await generate_chat_completion(request, payload, user)
+        response = await asyncio.wait_for(
+            generate_chat_completion(request, payload, user), timeout=timeout or None
+        )
     except (TimeoutError, asyncio.TimeoutError):
-        raise VisionFailure("The vision request timed out.") from None
+        limit = f" (per-request limit {timeout}s)" if timeout else ""
+        raise VisionTimeout(f"The vision request timed out{limit}.") from None
     except Exception as exc:
         status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
         raise provider_failure(status, getattr(exc, "detail", exc)) from None
@@ -568,7 +625,7 @@ async def read_slides(
     return message
 
 
-def crop_batch(snapshot, chosen, available, requests, used_ids):
+def crop_batch(snapshot, chosen, available, requests, used_ids, limit=1600):
     """Scope each tool to this turn's images. Never accept a path, URL or deck ID."""
     batch = []
     displayed = set(available)
@@ -576,7 +633,9 @@ def crop_batch(snapshot, chosen, available, requests, used_ids):
         if args["view"] not in displayed or (ident and ident in used_ids):
             raise InvalidZoom()
         source, parent = available[args["view"]]
-        rect, bounds, url = zoom_slide(snapshot, chosen, source, parent, args["box"])
+        rect, bounds, url = zoom_slide(
+            snapshot, chosen, source, parent, args["box"], limit
+        )
         if (source, rect) in available.values():
             raise InvalidZoom()
         name = f"Z{len(available) - len(chosen) + 1}"
@@ -605,31 +664,44 @@ async def inspect_slides(
     progress,
     max_tokens=0,
     low_reasoning=False,
+    single=False,
+    timeout=0,
 ):
     available = {f"S{i}": (i, None) for i in range(1, len(chosen) + 1)}
     rounds, used_ids = [], set()
     notice = ""
-    final_retry = False
+    plain_retry = False
+    previous_answer = None
     numbers = ", ".join(str(row["slide"]) for row in chosen)
-    await progress(f"Reading {'slide' if len(chosen) == 1 else 'slides'} {numbers}")
+    time_hint = f" · {timeout}s per vision call" if timeout else ""
+    await progress(
+        f"Reading {'slide' if len(chosen) == 1 else 'slides'} {numbers}{time_hint}"
+    )
     # A rejected tool schema also consumes a request. No retry can repeat search.
     for attempt in range(MAX_ZOOMS + 1):
         remaining = (
             min(MAX_ZOOMS - sum(map(len, rounds)), MAX_ZOOMS - attempt) if auto else 0
         )
-        messages = vision_messages(question, views, chosen, rounds, native, remaining)
+        if single:
+            remaining = min(remaining, 1)
+        messages = vision_messages(
+            question, views, chosen, rounds, native, remaining, single
+        )
         tool = zoom_tool(available) if native and remaining else None
-        if final_retry:
+        # Dropping tool calls after a failed request need not disable our own
+        # crop fallback. It still costs one of the three allowed requests.
+        can_review = (remaining or plain_retry) and not rounds and attempt < MAX_ZOOMS
+        if plain_retry:
             messages[-1]["content"].append(
                 words(
                     "Give a concise final answer in the assistant message with slide citations. "
                     "Start with the supported result. For uncertain details, say what is unclear. "
-                    "Do not include analysis or request more images."
+                    "Do not include analysis or tool calls."
                 )
             )
         try:
             message = await read_slides(
-                request, user, model, messages, tool, max_tokens, low_reasoning
+                request, user, model, messages, tool, max_tokens, low_reasoning, timeout
             )
         except VisionFailure as exc:
             images = sum(
@@ -646,12 +718,17 @@ async def inspect_slides(
                 else "plain vision"
             )
             step = f"Request {attempt + 1} · {mode} · {images} {'image' if images == 1 else 'images'}"
+            if previous_answer and isinstance(exc, (MissingAnswer, VisionTimeout)):
+                return (
+                    previous_answer,
+                    notice + f"{step} · {exc} Kept the earlier answer.\n\n",
+                )
             if isinstance(exc, MissingAnswer):
-                if auto and not final_retry and attempt < MAX_ZOOMS:
+                if auto and not plain_retry and attempt < MAX_ZOOMS:
                     # Keep every selected view, discard tool history and ask once
                     # for the final answer. Respect any explicit administrator cap.
                     auto = native = False
-                    final_retry = True
+                    plain_retry = True
                     await progress("Retrying for a concise final answer")
                     notice += f"{step} · {exc} Retried without tools.\n\n"
                     continue
@@ -693,7 +770,13 @@ async def inspect_slides(
             if not requests[0][0] or not native:
                 native = False
             batch = await asyncio.to_thread(
-                crop_batch, snapshot, chosen, available, requests, used_ids
+                crop_batch,
+                snapshot,
+                chosen,
+                available,
+                requests,
+                used_ids,
+                1200 if single else 1600,
             )
             mode = "native tool" if native else "JSON"
             for n, item in enumerate(batch, start=1 + sum(map(len, rounds))):
@@ -706,22 +789,28 @@ async def inspect_slides(
             rounds.append(batch)
             continue
         answer = message["content"].strip()
-        targets = (
-            detail_targets(answer, len(chosen)) if remaining and not rounds else set()
-        )
+        targets = detail_targets(answer, len(chosen)) if can_review else set()
         if targets:
-            # Compatibility for models which describe unreadability without
-            # requesting a rectangle. Use one final overlapping view pass.
-            await progress("Checking overlapping views for finer detail")
-            views = await asyncio.to_thread(
-                review_views, snapshot, question, chosen, views, targets
-            )
-            auto = False
-            notice += (
-                "Checked overlapping views of "
-                + ", ".join(f"[S{i}]" for i in sorted(targets))
-                + ".\n\n"
-            )
+            # An explicit readability problem can use one remaining request,
+            # even when a provider needed the tool-free retry.
+            previous_answer = answer
+            if single:
+                await progress("Checking one enlarged region")
+                views, label = await asyncio.to_thread(
+                    focus_view, snapshot, chosen[0], question
+                )
+                notice += label + "\n\n"
+            else:
+                await progress("Checking overlapping views for finer detail")
+                views = await asyncio.to_thread(
+                    review_views, snapshot, question, chosen, views, targets
+                )
+                notice += (
+                    "Checked overlapping views of "
+                    + ", ".join(f"[S{i}]" for i in sorted(targets))
+                    + ".\n\n"
+                )
+            auto = plain_retry = False
             continue
         return answer, notice
     raise InvalidZoom()
@@ -753,6 +842,16 @@ class Pipe:
         TOP_SLIDES: int = Field(
             default=2, ge=1, le=2, description="Slides to read per search."
         )
+        SINGLE_IMAGE: bool = Field(
+            default=False,
+            description="Use one slide and send one image per vision request, up to 1200 pixels on the long edge. Zoom replaces the overview.",
+        )
+        VISION_TIMEOUT_SECONDS: int = Field(
+            default=0,
+            ge=0,
+            le=600,
+            description="Per vision request. Zero uses the server timeout.",
+        )
         AUTO_ZOOM: bool = Field(
             default=True,
             description="Let the vision model inspect up to two regions. At most three vision requests per question.",
@@ -764,6 +863,7 @@ class Pipe:
 
     def __init__(self):
         self.valves = self.Valves()
+        self._snapshot = None
 
     def allowed(self, identity):
         if (
@@ -802,7 +902,7 @@ class Pipe:
             if __user__["role"] != "admin":
                 return "Access denied. Only an approved administrator can check vision settings."
             return await vision_settings(__request__, self.valves)
-        if not SNAPSHOT:
+        if not SNAPSHOT and self._snapshot is None:
             return "Import the packaged Slide Pilot Function with its slide library."
         started = False
 
@@ -828,11 +928,27 @@ class Pipe:
                 await progress("Slide review finished", done=True)
 
     async def _answer(self, body, question, __user__, __request__, progress):
-        snapshot = await asyncio.to_thread(library)
+        snapshot = self._snapshot
+        if snapshot is None:
+            snapshot = await asyncio.to_thread(library)
         rows = snapshot["slides"]
         command, sep, rest = question.partition(":")
         command = command.strip().casefold() if sep else ""
-        if command in {"keywords", "zoom", "overview"}:
+        manual_box = None
+        if command == "crop" or command.startswith("crop "):
+            coords = [n.strip() for n in command[5:].split(",")]
+            hint = "Use Crop 10,20,90,80: followed by the deck filename, one slide number and a question. Coordinates are left, top, right, bottom in percent."
+            if len(coords) != 4 or not all(
+                re.fullmatch(r"[0-9]{1,3}", n) for n in coords
+            ):
+                return hint
+            left, top, right, bottom = manual_box = list(map(int, coords))
+            if not (
+                0 <= left < right <= 100 and 0 <= top < bottom <= 100
+            ) or manual_box == [0, 0, 100, 100]:
+                return hint
+            command = "crop"
+        if command in {"keywords", "zoom", "overview", "crop"}:
             question = rest.strip()
             if not question:
                 return "Include a slide question after the prefix."
@@ -846,7 +962,7 @@ class Pipe:
                 immediate += "\n\nSlide image vectors included. Ask without slide numbers to test live search."
             return immediate
         report = question.casefold().startswith("show connections")
-        if report or command in {"zoom", "overview"}:
+        if report or command in {"zoom", "overview", "crop"}:
             if not pins or len(pins) != 1:
                 return (
                     "Include a single slide number and the exact deck filename.\n\n"
@@ -859,6 +975,9 @@ class Pipe:
                     if r["slide"] == pins[0] and (not deck or r["deck"] == deck)
                 )
                 return diagram_report(row, question)
+        single = self.valves.SINGLE_IMAGE
+        if single and pins and len(pins) > 1:
+            return "Single-image mode reads one slide. Pin one slide or ask an administrator to turn off SINGLE_IMAGE for comparisons."
         model = self.valves.VISION_MODEL.strip()
         if not model or model == body.get("model"):
             return "Set VISION_MODEL in the Function valves to an existing vision model ID."
@@ -899,30 +1018,47 @@ class Pipe:
                 query = None
                 notice = "Embedding search unavailable. Used keywords.\n\n"
                 await progress("Embedding search unavailable. Searching slide text")
-        auto = self.valves.AUTO_ZOOM and command not in {"zoom", "overview"}
-        chosen, views = await asyncio.to_thread(
-            select_views,
-            snapshot,
-            question,
-            deck,
-            pins,
-            query,
-            self.valves.TOP_SLIDES,
-            "overview"
-            if auto or command == "overview"
-            else "zoom"
-            if command == "zoom"
-            else "detail",
-        )
+        auto = self.valves.AUTO_ZOOM and command not in {"zoom", "overview", "crop"}
+        inspection = ""
+        if manual_box or (single and command == "zoom"):
+            chosen = [
+                next(
+                    r
+                    for r in rows
+                    if r["slide"] == pins[0] and (not deck or r["deck"] == deck)
+                )
+            ]
+            try:
+                views, label = await asyncio.to_thread(
+                    focus_view, snapshot, chosen[0], question, manual_box
+                )
+            except InvalidZoom:
+                return "This crop is too small. Enlarge the rectangle."
+            await progress("Reading one enlarged region")
+            inspection = label + "\n\n"
+        else:
+            chosen, views = await asyncio.to_thread(
+                select_views,
+                snapshot,
+                question,
+                deck,
+                pins,
+                query,
+                1 if single else self.valves.TOP_SLIDES,
+                "overview"
+                if single or auto or command == "overview"
+                else "zoom"
+                if command == "zoom"
+                else "detail",
+            )
         if not chosen:
             return (
                 notice
                 + "No matching labels. Ask about a specific slide by number.\n\n"
                 + inventory(rows, False)
             )
-        inspection = ""
         try:
-            answer, inspection = await inspect_slides(
+            answer, steps = await inspect_slides(
                 __request__,
                 user,
                 model,
@@ -935,7 +1071,10 @@ class Pipe:
                 progress,
                 self.valves.VISION_MAX_TOKENS,
                 self.valves.LOW_REASONING,
+                single,
+                self.valves.VISION_TIMEOUT_SECONDS,
             )
+            inspection += steps
         except VisionFailure as exc:
             return notice + str(exc)
         except InvalidZoom:

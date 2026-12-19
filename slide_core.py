@@ -284,7 +284,8 @@ def detail_targets(answer, count):
     # Some models explain why they abstained instead of emitting the marker.
     visual = re.search(
         r"\b(?:unreadable|illegible|too (?:blurry|faint|pixelated)|"
-        r"not (?:clearly )?(?:legible|readable)|"
+        r"not (?:(?:clearly|fully|sufficiently) )?(?:legible|readable)|"
+        r"too (?:small|thin|blurry|faint) to (?:read|trace|distinguish)|"
         r"(?:can't|cannot|unable to|couldn't) (?:clearly )?(?:read|trace|make out))\b",
         text,
     )

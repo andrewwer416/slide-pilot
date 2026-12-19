@@ -159,6 +159,115 @@ class StandalonePipe(unittest.TestCase):
             vision.assert_not_awaited()
             embed.assert_not_awaited()
 
+    def test_reader_reuses_snapshot_and_rechecks_both_allowlists(self):
+        self.build(True)
+        source = (self.root / "demo.py").read_text()
+        package_model.write_package(
+            self.root / "reader",
+            "Reader",
+            "slide_pilot_reader",
+            package_model.reader_code(),
+        )
+        (bundle,) = json.loads((self.root / "reader.json").read_text())
+        self.assertFalse(bundle["is_active"] or bundle["is_global"])
+        self.assertLess(len(bundle["content"].encode()), 100000)
+        self.assertIn('SNAPSHOT = ""', bundle["content"])
+        self.assertNotIn("Quarterly.pptx", bundle["content"])
+        ast.parse(bundle["content"], feature_version=(3, 6))
+        spec = importlib.util.spec_from_file_location(
+            "reader_demo", self.root / "reader.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        model = module.Pipe()
+        self.assertTrue(model.valves.SINGLE_IMAGE)
+        self.assertEqual(model.valves.VISION_TIMEOUT_SECONDS, 60)
+        model.valves.SOURCE_ID = "pilot"
+        body = {
+            "model": "slide_pilot_reader",
+            "messages": [{"role": "user", "content": "List decks"}],
+            "SOURCE_ID": "other",
+        }
+
+        def ask():
+            return asyncio.run(model.pipe(body, self.user))
+
+        with (
+            patch.object(
+                module, "source_settings", return_value={"ALLOWED_USERS": "002"}
+            ) as settings,
+            patch.object(
+                module, "source_revision", return_value="version1"
+            ) as revision,
+            patch.object(
+                module,
+                "fetch_snapshot",
+                return_value=module.extract_library(
+                    source + '\nraise Exception("must never execute")'
+                ),
+            ) as fetch,
+        ):
+            self.assertIn("Access denied", ask())
+            settings.assert_not_awaited()
+            model.valves.ALLOWED_USERS = "002"
+            self.assertIn("Quarterly.pptx", ask())
+            self.assertIn("Quarterly.pptx", ask())
+            fetch.assert_awaited_once_with("pilot", "version1")
+            self.assertEqual(revision.await_count, 2)
+            settings.return_value = {"ALLOWED_USERS": "001"}
+            self.assertNotIn("Quarterly.pptx", ask())
+            settings.return_value = {"ALLOWED_USERS": "002"}
+            revision.return_value = "version2"
+            self.assertIn("Quarterly.pptx", ask())
+            fetch.assert_awaited_with("pilot", "version2")
+            revision.side_effect = PermissionError("private")
+            self.assertIn("Cannot open", ask())
+            self.assertNotIn("private", ask())
+            settings.side_effect = RuntimeError("private")
+            self.assertIn("Cannot open", ask())
+            self.assertEqual(fetch.await_count, 2)
+        for invalid in [
+            source + '\nSNAPSHOT = "secret"\n',
+            'SNAPSHOT = "abc"',
+            "SECRET",
+        ]:
+            with self.assertRaises(ValueError):
+                module.extract_library(invalid)
+
+    def test_reader_checks_original_model_access_before_loading_settings(self):
+        import reader
+
+        entry = {"id": "pilot", "pipe": {"type": "pipe"}}
+        request = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(MODELS={"pilot": entry}))
+        )
+        user = SimpleNamespace(role="user")
+        access = AsyncMock(side_effect=PermissionError())
+        valves = AsyncMock(return_value={"ALLOWED_USERS": "002"})
+        with patch.dict(
+            sys.modules,
+            {
+                "open_webui.config": SimpleNamespace(BYPASS_ADMIN_ACCESS_CONTROL=True),
+                "open_webui.models.functions": SimpleNamespace(
+                    Functions=SimpleNamespace(get_function_valves_by_id=valves)
+                ),
+                "open_webui.models.users": SimpleNamespace(
+                    Users=SimpleNamespace(get_user_by_id=AsyncMock(return_value=user))
+                ),
+                "open_webui.utils.models": SimpleNamespace(check_model_access=access),
+            },
+        ):
+            with self.assertRaises(PermissionError):
+                asyncio.run(reader.source_settings(request, self.user, "pilot"))
+            access.assert_awaited_once_with(user, entry)
+            valves.assert_not_awaited()
+            access.side_effect = None
+            self.assertEqual(
+                asyncio.run(reader.source_settings(request, self.user, "pilot")),
+                valves.return_value,
+            )
+            valves.assert_awaited_once_with("pilot")
+
     def test_packaged_inventory_access_and_pins(self):
         packaged = self.build()
         model = packaged.Pipe()
@@ -266,6 +375,7 @@ class StandalonePipe(unittest.TestCase):
         emitter=None,
         max_tokens=None,
         low_reasoning=False,
+        single=False,
     ):
         # Hostile, unsupported or stale extraction data must never affect the
         # model, the first view, or user-visible fallback text.
@@ -280,6 +390,7 @@ class StandalonePipe(unittest.TestCase):
         if max_tokens is not None:
             model.valves.VISION_MAX_TOKENS = max_tokens
         model.valves.LOW_REASONING = low_reasoning
+        model.valves.SINGLE_IMAGE = single
         if two:
             rows = module.library()["slides"]
             rows.append(dict(rows[0], slide=7))
@@ -551,6 +662,115 @@ class StandalonePipe(unittest.TestCase):
         )
         self.assertEqual(len(requests), 2)
         self.assertIn("repeated", out)
+
+    def test_reasoning_retry_can_still_inspect_unreadable_details(self):
+        reply = {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"reasoning": "private", "content": None},
+                }
+            ],
+            "usage": {
+                "completion_tokens": 99,
+                "completion_tokens_details": {"reasoning_tokens": 55},
+            },
+        }
+        unclear = "Uncertain. The text is not legible [S1]."
+        for single in (False, True):
+            result, inputs, embeds = self.ask_with_responses(
+                [reply, unclear, "Archive [S1]."],
+                "Where is Archive?",
+                two=True,
+                max_tokens=131072,
+                native=False,
+                single=single,
+            )
+            self.assertIn("Archive [S1].", result)
+            self.assertIn("reasoning_tokens=55", result)
+            self.assertIn(
+                "Single crop (matched labels)"
+                if single
+                else "Checked overlapping views",
+                result,
+            )
+            self.assertEqual(embeds, 1)
+            self.assertEqual(
+                [len(self.pictures(p)) for p in inputs],
+                [1, 1, 1] if single else [2, 2, 4],
+            )
+            self.assertNotIn("private", result + str(inputs))
+            self.assertNotIn(unclear, str(inputs[-1]))
+            self.assertNotIn("zoom_slide", str(inputs[-1]))
+            self.assertNotEqual(self.pictures(inputs[0]), self.pictures(inputs[-1]))
+        for failure in [reply, TimeoutError()]:
+            result, inputs, _ = self.ask_with_responses(
+                [reply, unclear, failure], single=True
+            )
+            self.assertIn("Kept the earlier answer", result)
+            self.assertIn(unclear, result)
+            self.assertEqual(len(inputs), 3)
+
+    def test_single_image_zoom_and_manual_crop(self):
+        out, inputs, _ = self.ask_with_responses(
+            [self.zoom(), self.zoom("Z1", ident="call_2"), "Archive [S1]"],
+            single=True,
+        )
+        self.assertIn("Archive [S1]", out)
+        self.assertEqual([len(self.pictures(p)) for p in inputs], [1, 1, 1])
+        self.assertNotIn(self.pictures(inputs[0])[0], str(inputs[1:]))
+        self.assertIn("Z2 from [S1]", str(inputs[2]))
+        for prefix, label in [
+            ("Zoom", "matched labels"),
+            ("Crop 25,0,75,100", "manual"),
+        ]:
+            out, inputs, embeds = self.ask_with_responses(
+                ["Archive [S1]"],
+                prefix + ": In Quarterly.pptx slide 3, read Archive",
+                single=True,
+            )
+            self.assertIn("Single crop (" + label + ")", out)
+            self.assertEqual((len(inputs), embeds), (1, 0))
+            self.assertNotIn("zoom_slide", str(inputs[0]))
+            (url,) = self.pictures(inputs[0])
+            if prefix.startswith("Crop"):
+                with Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))) as im:
+                    self.assertEqual(im.size, (360, 360))
+        for prefix in (
+            "Crop",
+            "Crop 0,-1,50,60",
+            "Crop 0,0,101,100",
+            "Crop 50,20,10,90",
+        ):
+            out, inputs, embeds = self.ask_with_responses(
+                [], prefix + ": In Quarterly.pptx slide 3, read Archive", single=True
+            )
+            self.assertIn("Use Crop", out)
+            self.assertEqual((inputs, embeds), ([], 0))
+
+    def test_timeout_cancels_pending_vision_request(self):
+        cancelled = []
+
+        async def wait(*args):
+            try:
+                await asyncio.sleep(10)
+            finally:
+                cancelled.append(True)
+
+        chat = SimpleNamespace(generate_chat_completion=wait)
+        request = SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(MODELS={"vision": {"id": "vision"}})
+            )
+        )
+        with (
+            patch.dict(sys.modules, {"open_webui.utils.chat": chat}),
+            self.assertRaises(pipe.VisionTimeout),
+        ):
+            asyncio.run(
+                pipe.read_slides(request, self.user, "vision", [], timeout=0.01)
+            )
+        self.assertEqual(cancelled, [True])
 
     def test_readability_fallback(self):
         text = "The thin connector lines are not clearly readable enough to correctly match elements of the diagram."
