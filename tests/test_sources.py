@@ -427,21 +427,139 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("DETAIL", cleaned)
         self.assertFalse(pipe.detail_signal("Blue [S1]. A footer is cut off.")[1])
 
-    async def test_wrong_source_or_invalid_bounds_fail_closed(self):
-        for args in [
-            {"page": 2},
-            {"source": "https://host"},
-            {"resolution": 999999},
-            {"resolution": True},
-            {"region": [0, 0, 0.5]},
-            {"region": [0, 0.5, 1, 0.1]},
-            {"region": [0, 0, 1, 2]},
+    async def test_invalid_render_plan_is_discarded_only_selected_page_is_read(self):
+        self.folder()
+        for args, reason in [
+            ({"page": 2}, "unexpected argument"),
+            (
+                {
+                    "source": "https://SECRET",
+                    "resolution": 4000,
+                    "region": [0, 0, 0.5, 0.5],
+                },
+                "unexpected argument",
+            ),
+            ({"SECRET": "a private value"}, "unexpected argument"),
+            ({"resolution": 999999}, "invalid resolution"),
+            ({"resolution": True}, "invalid resolution"),
+            ({"resolution": "2400"}, "invalid resolution"),
+            ({"region": None}, "invalid region"),
+            ({"region": [0, 0, 0.5]}, "incomplete region"),
+            ({"region": [0, 0.5, 1, 0.1]}, "invalid region bounds"),
+            ({"region": [0, 0, 1, 2]}, "invalid region bounds"),
+            ({"region": [0, 0, 100, 100]}, "invalid region bounds"),
+            ({"region": [0, 0, 0.001, 0.5]}, "invalid region bounds"),
         ]:
-            self.provider.return_value = self.tool(args)
+            with (
+                self.subTest(args=args),
+                patch.object(self.m, "source_image", return_value="image") as render,
+            ):
+                call = self.tool(args)
+                with self.assertRaises(self.m.InvalidRenderArguments):
+                    self.m.parse_render_request(
+                        call["choices"][0]["message"]["tool_calls"][0]["function"], 1
+                    )
+                self.provider.reset_mock()
+                self.provider.side_effect = [call, self.reply("Red [S1].")]
+                result = await self.ask()
+                self.assertIn("Red [S1]", result)
+                self.assertIn("full-page fallback · " + reason, result)
+                self.assertNotIn(
+                    "SECRET", result + str(self.provider.await_args.args[1])
+                )
+                self.assertEqual(self.provider.await_count, 2)
+                render.assert_called_once()
+                snapshot, row, _, pixels, region = render.call_args.args
+                self.assertEqual(row["source"], next(iter(snapshot["sources"])))
+                self.assertEqual(
+                    (row["deck"], row["page"], pixels, region),
+                    ("File.pdf", 1, 2400, None),
+                )
+
+    async def test_recovered_render_still_allows_high_detail(self):
+        self.folder()
+        self.provider.side_effect = [
+            self.tool({"region": None}),
+            self.reply("NEED_MORE\nDETAIL [20,10,50,60]\nToo small."),
+            self.reply("Red after zoom [S1]."),
+        ]
+        result = await self.ask()
+        self.assertIn("Red after zoom", result)
+        self.assertIn("full-page fallback", result)
+        self.assertIn("source region", result)
+        self.assertEqual(self.provider.await_count, 3)
+        with self.decode_image(self.sent_images(-2)[0]) as im:
+            self.assertEqual(im.size, (2400, 1200))
+        self.assertEqual(self.sent_images(-2)[0], self.sent_images()[0])
+
+    async def test_malformed_native_render_duplicate_and_json_fallback(self):
+        bad = self.tool({})
+        bad["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = (
+            "{SECRET"
+        )
+        double = self.tool({})
+        double["choices"][0]["message"]["tool_calls"] *= 2
+        for prefix in [
+            [bad],
+            [double],
+            [self.reply('{"name":"render_slide_region","arguments":{')],
+            [
+                NS(status_code=400, body=b"tools unsupported"),
+                self.reply(
+                    '{"name":"render_slide_region","arguments":{"url":"SECRET"}}'
+                ),
+            ],
+        ]:
+            self.provider.reset_mock()
+            self.provider.side_effect = [*prefix, self.reply("Recovered [S1].")]
+            with patch.object(self.m, "source_image", return_value="image") as render:
+                result = await self.ask()
+                self.assertIn("Recovered", result)
+                self.assertIn("full-page fallback", result)
+                self.assertNotIn(
+                    "SECRET", result + str(self.provider.await_args.args[1])
+                )
+                self.assertEqual(self.provider.await_count, len(prefix) + 1)
+                render.assert_called_once()
+                self.assertEqual(render.call_args.args[-2:], (2400, None))
+
+    async def test_unknown_tool_and_mixed_calls_cannot_trigger_render(self):
+        wrong = self.tool({})
+        calls = wrong["choices"][0]["message"]["tool_calls"]
+        calls[0]["function"]["name"] = "SECRET"
+        for mixed in (False, True):
+            if mixed:
+                calls.extend(self.tool({})["choices"][0]["message"]["tool_calls"])
+            self.provider.return_value = wrong
             with patch.object(self.m, "source_image") as render:
                 result = await self.ask()
-                self.assertIn("Invalid slide render request", result)
                 render.assert_not_called()
+                self.assertIn("unexpected tool", result)
+                self.assertNotIn("SECRET", result)
+
+    async def test_pair_rejects_crops_and_keeps_both_bound_pages(self):
+        second = self.root / "decks" / "Second.pdf"
+        Image.new("RGB", (600, 400), "white").save(second)
+        with patch.object(documents, "DATA", self.root):
+            documents.build(self.root / "decks", lexical=True, no_ocr=True)
+        self.folder()
+        self.provider.side_effect = [
+            self.tool({"region": [0, 0, 0.8, 0.8]}),
+            self.reply("Comparison [S1] [S2]."),
+        ]
+        with patch.object(self.m, "source_image", return_value="image") as render:
+            result = await self.ask("Compare File.pdf page 1 with Second.pdf page 1")
+            self.assertIn("Comparison", result)
+            self.assertIn("crop requested for a comparison", result)
+            self.assertEqual(
+                [
+                    (call.args[1]["deck"], *call.args[-2:])
+                    for call in render.call_args_list
+                ],
+                [("File.pdf", 2400, None), ("Second.pdf", 2400, None)],
+            )
+
+    def test_renderer_itself_still_rejects_invalid_pages_and_bounds(self):
         library = package_model.read_library(self.root / "model_data.py")
         raw = base64.b64decode(next(iter(library["sources"].values())))
         for page, pixels, box in [

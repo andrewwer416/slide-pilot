@@ -1,7 +1,7 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 3.1.1
+version: 3.1.2
 """
 
 import asyncio
@@ -17,7 +17,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from PIL import Image
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from slide_core import (
     SourceError,
@@ -486,6 +486,10 @@ class VisionFailure(ValueError):
     """Only static, user-safe explanations belong in a chat response."""
 
 
+class InvalidRenderArguments(VisionFailure):
+    """The reader requested pixels, but its suggested view must be discarded."""
+
+
 class MissingAnswer(VisionFailure):
     """Carry only finish metadata. Never retain or relay reasoning text."""
 
@@ -724,10 +728,14 @@ async def read_slides(
         if (
             render_count
             and isinstance(calls, list)
-            and len(calls) == 1
-            and isinstance(calls[0], dict)
+            and all(
+                isinstance(call, dict) and is_render_request(call.get("function"))
+                for call in calls
+            )
         ):
-            return parse_render_request(calls[0].get("function"), render_count)
+            if len(calls) != 1:
+                raise InvalidRenderArguments("multiple render calls")
+            return parse_render_request(calls[0]["function"], render_count)
         raise VisionFailure(
             "The provider returned an unexpected tool call. Check the model configuration."
         )
@@ -756,41 +764,59 @@ class RenderRequest(ToolArgs):
     region: list[float] = Field(
         default_factory=list,
         max_length=4,
-        description="Empty for the whole page. For a single slide, optionally specify [left,top,right,bottom] as fractions from 0 to 1 from the top left.",
+        description="Use [] for a full page or a comparison. For one page, a crop takes exactly four numbers [left,top,right,bottom] as fractions from 0 to 1 from the top left, at least 0.01 apart on each axis.",
+        json_schema_extra={"items": {"type": "number", "minimum": 0, "maximum": 1}},
     )
 
 
+def is_render_request(function):
+    return isinstance(function, dict) and function.get("name") == "render_slide_region"
+
+
 def parse_render_request(function, count):
+    if not is_render_request(function) or count not in (1, 2):
+        raise VisionFailure("Unexpected tool or page selection during slide reading.")
+    raw = function.get("arguments")
     try:
-        if function["name"] != "render_slide_region":
-            raise ValueError
-        raw = function["arguments"]
         args = (
             RenderRequest.model_validate_json(raw)
             if isinstance(raw, str)
             else RenderRequest.model_validate(raw)
         )
-        if args.region:
-            left, top, right, bottom = args.region
-            if (
-                count != 1
-                or not (0 <= left < right <= 1 and 0 <= top < bottom <= 1)
-                or right - left < 0.01
-                or bottom - top < 0.01
-            ):
-                raise ValueError
-        return args
-    except Exception:
-        raise VisionFailure(
-            "Invalid slide render request. Only the selected pages can be inspected."
-        ) from None
+    except ValidationError as exc:
+        # Never print the provider's input, arbitrary field names or exception text.
+        error = exc.errors(
+            include_input=False, include_context=False, include_url=False
+        )[0]
+        if error["type"] == "extra_forbidden":
+            reason = "unexpected argument"
+        elif error["loc"][:1] == ("resolution",):
+            reason = "invalid resolution"
+        elif error["loc"][:1] == ("region",):
+            reason = "invalid region"
+        else:
+            reason = "malformed arguments"
+        raise InvalidRenderArguments(reason) from None
+    if args.region:
+        if count != 1:
+            raise InvalidRenderArguments("crop requested for a comparison")
+        if len(args.region) != 4:
+            raise InvalidRenderArguments("incomplete region")
+        left, top, right, bottom = args.region
+        if (
+            not (0 <= left < right <= 1 and 0 <= top < bottom <= 1)
+            or right - left < 0.01
+            or bottom - top < 0.01
+        ):
+            raise InvalidRenderArguments("invalid region bounds")
+    return args
 
 
 RENDER_TOOL = {
     "type": "function",
     "function": {
         "name": "render_slide_region",
-        "description": "Obtain source pixels for the currently selected slide or pair. Render the complete page unless a region is known. A region always includes a whole-page overview.",
+        "description": "Obtain pixels for the selected slide or pair. Use {} for full pages. Only resolution and region are allowed. Never supply a file, source ID or page. A region includes a whole-page overview.",
         "parameters": RenderRequest.model_json_schema(),
     },
 }
@@ -816,6 +842,7 @@ async def text_or_render(
         "If visual evidence is needed, call render_slide_region once. Request pixels for diagrams, tables with ambiguous layout, "
         "spatial relationships, arrows, images, colors or fine print. Text and OCR alone cannot prove a visual relationship. "
         "Do not guess or refuse just because a diagram is missing from the text. For unknown locations choose the entire slide. "
+        'For full pages use {"resolution":2400,"region":[]}. Slide selection is automatic. Omit file, source and page fields. '
         "For a clearly unrelated page use NEED_MORE and explain what is absent. "
     )
     if len(rows) > 1:
@@ -868,9 +895,14 @@ async def text_or_render(
             plain = re.sub(r"^```(?:json)?\s*|\s*```$", "", plain)
         if plain.startswith("{") and "render_slide_region" in plain:
             try:
-                return parse_render_request(json.loads(plain), len(rows))
-            except json.JSONDecodeError:
-                raise VisionFailure("Invalid slide render request.") from None
+                function = json.loads(plain)
+            except (ValueError, RecursionError):
+                if re.match(r'^\{\s*"name"\s*:\s*"render_slide_region"\s*[,}]', plain):
+                    raise InvalidRenderArguments("malformed render JSON") from None
+                raise VisionFailure(
+                    "Unrecognized tool response during slide reading."
+                ) from None
+            return parse_render_request(function, len(rows))
         return result
 
 
@@ -1830,9 +1862,15 @@ async def answer_slides(
             source_request = None
             if snapshot.get("sources"):
                 timer.stage = f"Checking slide {label} text · {level.title()}"
-                source_request = await text_or_render(
-                    request, user, valves, question, rows, effort, deadline, ranked
-                )
+                try:
+                    source_request = await text_or_render(
+                        request, user, valves, question, rows, effort, deadline, ranked
+                    )
+                except InvalidRenderArguments as exc:
+                    # Never repair or forward rejected arguments. Only the server's
+                    # authorized rows and fixed full-page defaults reach the renderer.
+                    source_request = RenderRequest()
+                    tried.append(f"Slide {label} · full-page fallback · {exc}")
                 if isinstance(source_request, RenderRequest):
                     images, views = await render_slide_region(
                         snapshot, rows, valves, source_request, timer, tried, deadline
