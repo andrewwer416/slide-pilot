@@ -32,9 +32,36 @@ def write_json(path, obj):
     atomic(path, json.dumps(obj, ensure_ascii=False, allow_nan=False).encode())
 
 
-def visible_numbers(pptx):
-    """Preserve the order and original slide numbers when LibreOffice skips hidden slides."""
-    visible = []
+def slide_title(root):
+    """Read designated PowerPoint title placeholders, excluding hidden shapes."""
+    for shape in root.findall(".//{*}sp"):
+        placeholder = shape.find("./{*}nvSpPr/{*}nvPr/{*}ph")
+        if placeholder is None or placeholder.get("type") not in ("title", "ctrTitle"):
+            continue
+        props = shape.find("./{*}nvSpPr/{*}cNvPr")
+        if props is not None and props.get("hidden", "0").lower() in (
+            "1",
+            "true",
+            "on",
+        ):
+            continue
+        lines = [
+            "".join(
+                "\n" if e.tag.endswith("}br") else e.text or ""
+                for e in para.iter()
+                if e.tag.endswith(("}br", "}t"))
+            )
+            for para in shape.findall("./{*}txBody/{*}p")
+        ]
+        title = " ".join(" ".join(lines).split())
+        if title:
+            return title
+    return ""
+
+
+def visible_titles(pptx):
+    """Map original visible slide numbers to titles in presentation order."""
+    visible = {}
     with ZipFile(pptx) as z:
         pres = ET.fromstring(z.read("ppt/presentation.xml"))
         rels = ET.fromstring(z.read("ppt/_rels/presentation.xml.rels"))
@@ -44,14 +71,19 @@ def visible_numbers(pptx):
             path = posixpath.normpath(posixpath.join("ppt", targets[rid])).lstrip("/")
             root = ET.fromstring(z.read(path))
             if root.get("show", "1").lower() not in ("0", "false", "off"):
-                visible.append(n)
+                visible[n] = slide_title(root)
     return visible
 
 
-def export(source, tmp):
+def visible_numbers(pptx):
+    return list(visible_titles(pptx))
+
+
+def export(source, tmp, numbers=None):
     if source.suffix.lower() == ".pdf":
         return source, None
-    numbers = visible_numbers(source)
+    if numbers is None:
+        numbers = visible_numbers(source)
     exe = os.getenv("SOFFICE") or shutil.which("soffice") or shutil.which("libreoffice")
     if not exe:
         raise ValueError(
@@ -144,7 +176,7 @@ def ocr(path, lang):
     return boxes
 
 
-def pages(source, lang):
+def pages(source, lang, numbers=None):
     with source.open("rb") as f:
         h = hashlib.sha256()
         for chunk in iter(lambda: f.read(1048576), b""):
@@ -166,7 +198,7 @@ def pages(source, lang):
     folder.mkdir(parents=True, exist_ok=True)
     items = []
     with tempfile.TemporaryDirectory() as t:
-        pdf, numbers = export(source, Path(t).resolve())
+        pdf, numbers = export(source, Path(t).resolve(), numbers)
         with pdfium.PdfDocument(pdf) as doc:
             if numbers is None:
                 numbers = list(range(1, len(doc) + 1))
@@ -231,11 +263,18 @@ def build(source, lexical=False, no_ocr=False):
     cfg = None if lexical else models.settings()
     rows = []
     for file in files:
-        rendered = pages(file, "" if no_ocr else os.getenv("OCR_LANG", "eng"))
+        # Resolve titles even when all rendered pages and vectors were cached.
+        titles = visible_titles(file) if file.suffix.lower() == ".pptx" else {}
+        rendered = pages(
+            file, "" if no_ocr else os.getenv("OCR_LANG", "eng"), list(titles)
+        )
         for page in rendered:
             ocr_text = " ".join(w[0] for w in page["boxes"])
             text = f"{file.stem} | {page['native']} | {ocr_text}"
             row = {**page, "deck": file.name, "text": text}
+            title = titles.get(page["slide"])
+            if title:
+                row["title"] = title
             # Split dense input to avoid losing small labels on busy slides.
             if cfg:
                 row["vectors"] = [

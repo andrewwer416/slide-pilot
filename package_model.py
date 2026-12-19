@@ -28,6 +28,8 @@ def snapshot(root):
     }
     for row in index["slides"]:
         item = {k: row[k] for k in ("deck", "slide", "text", "revision")}
+        if row.get("title"):
+            item["title"] = row["title"]
         image_id = f"{row['revision']}-{row['slide']}"
         if image_id not in result["images"]:
             with Image.open(root / row["path"]) as im:
@@ -158,8 +160,10 @@ def evaluate_search(source, cases):
                 )
             expected = {int(n) for n in re.findall(r"\d+", numbers)}
             immediate, selected, pins = parse_question(question, slides, False)
-            if immediate or pins:
-                raise ValueError(f"Row {line} must be an unpinned search question.")
+            if immediate or pins or isinstance(selected, tuple):
+                raise ValueError(
+                    f"Row {line} must be an unpinned search question for a single target file."
+                )
             ranked = rank_slides(
                 [s for s in slides if not selected or s["deck"] == selected], question
             )

@@ -182,6 +182,10 @@ class StandalonePipe(unittest.TestCase):
                 "VISION_MODEL",
                 "VISION_MAX_TOKENS",
                 "EMBED_MODEL",
+                "DOCUMENT_TOOLS",
+                "RERANK_MODEL",
+                "RERANK_IMAGES",
+                "RERANK_TIMEOUT_SECONDS",
                 "HIGH_MAX_SLIDES",
                 "HIGH_TIMEOUT_SECONDS",
                 "HIGH_REASONING_EFFORT",
@@ -243,7 +247,7 @@ class StandalonePipe(unittest.TestCase):
         self.assertNotIn("diagram", row)
         self.assertNotIn("boxes", row)
         code = (self.root / "demo.py").read_text()
-        self.assertIn("version: 2.0.0", code)
+        self.assertIn("version: 2.1.0", code)
         for legacy in [
             "zoom_slide",
             "AUTO_ZOOM",
@@ -254,6 +258,18 @@ class StandalonePipe(unittest.TestCase):
             ".crop(",
         ]:
             self.assertNotIn(legacy, code)
+
+    def test_title_preserved_in_new_package(self):
+        self.row["title"] = "Team readiness"
+        module = self.build(True)
+        (row,) = module.library()["slides"]
+        self.assertEqual(row["title"], self.row["title"])
+        self.assertEqual(
+            module.rank_slides([row], "Tell me about Team readiness")[0]["scores"][
+                "phrase"
+            ],
+            3,
+        )
 
     def test_hybrid_data_and_selection(self):
         module = self.build(True)
@@ -759,3 +775,93 @@ class StandalonePipe(unittest.TestCase):
         )
         self.assertIn("Archive.", result)
         self.assertEqual(len(calls), 1)
+
+    def test_high_preserves_a_supported_answer_with_a_caveat(self):
+        for answer in (
+            "The route ends at Juniper. I cannot verify the date in the footer.",
+            "The destination is Archive [S1]. One note is illegible.",
+            "I cannot verify the date, but the diagram shows Juniper.",
+            "Unsupported file types include CSV and XML.",
+            "The slide does not show a return arrow. The only arrow goes to Archive.",
+            "The slide labels the third field NEED_MORE.",
+        ):
+            with self.subTest(answer=answer):
+                out, calls, embeddings = self.ask_with_responses([answer], two=True)
+                self.assertEqual((len(calls), embeddings), (1, 1))
+                self.assertIn(answer, out)
+                self.assertIn("[S1] Quarterly.pptx · slide 3", out)
+                self.assertNotIn("Rank 2", out)
+
+    def test_high_preserves_second_slide_with_caveat(self):
+        out, calls, embeddings = self.ask_with_responses(
+            [
+                "**NEED_MORE:** The route is missing.",
+                "Juniper. The footer is unreadable.",
+            ],
+            two=True,
+        )
+        self.assertEqual((len(calls), embeddings), (2, 1))
+        self.assertIn("Juniper. The footer is unreadable.", out)
+        self.assertIn("[S1] Quarterly.pptx · slide 7", out)
+        self.assertIn("· No answer", out)
+        self.assertIn("· Answer", out)
+        self.assertNotIn("The route is missing.", out + str(calls[1]))
+
+    def test_high_keeps_partial_evidence_on_later_miss_or_timeout(self):
+        for next_reply, expected in (
+            ("NEED_MORE. No relevant diagram.", "· No answer"),
+            (TimeoutError("PRIVATE_ERROR"), "timed out"),
+            ({"content": None, "reasoning": "PRIVATE_REASONING"}, "no final text"),
+        ):
+            out, calls, embeddings = self.ask_with_responses(
+                [
+                    {
+                        "content": "**PARTIAL_ANSWER**\nJuniper [S1] is visible. Lower label unclear.",
+                        "reasoning_content": "PRIVATE_REASONING",
+                    },
+                    next_reply,
+                ],
+                two=True,
+            )
+            self.assertEqual((len(calls), embeddings), (2, 1))
+            self.assertIn("**Partial answer**", out)
+            self.assertIn("Juniper `Quarterly.pptx` · slide 3", out)
+            self.assertIn(expected, out)
+            self.assertNotIn("Lower label unclear", str(calls[1]))
+            self.assertNotIn("PARTIAL_ANSWER", out)
+            self.assertNotIn("PRIVATE", out + str(calls[1]))
+
+    def test_high_prefers_complete_later_answer_to_partial(self):
+        out, calls, _ = self.ask_with_responses(
+            [
+                "PARTIAL_ANSWER: Incomplete fragment.",
+                "Both paths terminate at Archive.",
+            ],
+            two=True,
+        )
+        self.assertIn("Both paths terminate at Archive.", out)
+        self.assertNotIn("Incomplete fragment", out + str(calls[1]))
+        self.assertIn("[S1] Quarterly.pptx · slide 7", out)
+
+    def test_high_explains_missing_evidence_per_slide(self):
+        out, calls, _ = self.ask_with_responses(
+            [
+                "NEED_MORE\nThe title is missing.",
+                "**UNSUPPORTED**. The labels are illegible.",
+            ],
+            two=True,
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertIn("UNSUPPORTED", out)
+        self.assertIn("slide 3\n\nThe title is missing.", out)
+        self.assertIn("slide 7\n\nThe labels are illegible.", out)
+        self.assertNotIn("NEED_MORE", out)
+        self.assertNotIn("Search:", out)
+
+    def test_high_never_relays_partial_with_an_invalid_citation(self):
+        out, calls, _ = self.ask_with_responses(
+            ["PARTIAL_ANSWER\nFalse source [S9]", "NEED_MORE"], two=True
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertIn("invalid slide citations", out)
+        self.assertNotIn("False source", out)

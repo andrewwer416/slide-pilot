@@ -44,3 +44,10 @@ A small regression check on the bundled synthetic decks used the 48 distinct sta
 4. Keep a set of unseen examples, including flattened diagrams, dense tables, screenshots, PDFs and unanswerable questions. Decide the correct answers in advance. Score only fully supported answers as correct.
 
 The optional [handoffs.pptx](tests/handoffs.pptx) is a regression example only. Add it to a test package to check whether the model can follow overlapping strokes. The expected placements are Alder in Build, Birch in Design, Dahlia in Release and Elm in Review. Cedar ends at the divider between Build and Test. Keep this answer key outside the package.
+
+## Check automatic retrieval and reranking
+
+- Repeat the same `Search:` questions with `RERANK_MODEL` blank, then with it configured. Compare first-place accuracy, top-five coverage, fallback rate and latency. Use quoted titles, lookalikes and a diagram with little text. Check the initial rank and reranker rank separately. The reranker cannot recover a slide outside its initial 25.
+- Ask “Compare the destinations in flows.pptx and routing.pptx.” Expand the effort summary to see which retrieval tools the model chose. Check that each citation names the right file. Compare with a pinned pair to isolate selection errors.
+- For a known first-page miss, use High and inspect the second citation. A tool search can discover pages outside the initial candidate set. Compare the same question with `DOCUMENT_TOOLS` set to Auto and Off. Record any case where planning displaced a correct candidate.
+- Run an exact-title lookup and an explicitly pinned read. Verify that the pinned read makes no planner, embedding or reranking requests. A successful mock integration verifies the request sequence. Measure selection quality separately on real questions and your actual providers.

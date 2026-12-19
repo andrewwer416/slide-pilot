@@ -1,10 +1,10 @@
-# Slide Pilot 2.0 for Open WebUI
+# Slide Pilot 2.1 for Open WebUI
 
 Slide Pilot adds one [Pipe Function](https://docs.openwebui.com/reference/plugins/functions/) to your existing model picker. It searches packaged PowerPoints and PDFs and sends complete slide images to the vision model already connected to Open WebUI. One Function holds the library and all three effort levels. You can run it without a separate Slide Pilot server.
 
 ## Choose an effort level
 
-Select **Slide Pilot** alone. Click the [Valves button beside the plus sign](docs/selector.png) in the message box. Choose **Effort** and **Save**. Open WebUI remembers the selection for your account. To change it for just one question, begin your message with `Low:`, `Medium:` or `High:`.
+Select **Slide Pilot** alone. Click the [Valves button beside the plus sign](docs/selector.png) in the message box. On first use, click **Default** beside **Effort** to reveal the dropdown. Select a level and click **Save**. Open WebUI remembers the selection for your account. To change it for just one question, begin your message with `Low:`, `Medium:` or `High:`.
 
 ![Open WebUI Valves dialog showing the Effort dropdown](docs/effort.png)
 
@@ -14,7 +14,7 @@ Select **Slide Pilot** alone. Click the [Valves button beside the plus sign](doc
 | Medium | A closer read of a single slide | 3 minutes | First result |
 | High (default) | Dense diagrams or an uncertain match | 15 minutes total | Up to three results, one at a time |
 
-High ranks the slides once. It checks the next result when the model signals insufficient evidence or reports a recognized visibility problem. It stops on an answer, provider error or timeout. A confident mistake can still stop the search early. Pinning one or two slides skips retrieval and keeps the model on those slides at every effort level.
+High checks another candidate when the reader explicitly reports missing or partial evidence. It keeps an answer with an unrelated caveat. If a later slide fails or times out, it preserves earlier partial findings with their sources. A confident mistake can still end the search early. Pinning one or two slides skips retrieval and keeps the model on those slides at every effort level.
 
 One line shows the current step and total elapsed minutes and seconds. It updates each second, keeps counting across candidates and disappears when the answer arrives. Expand the effort and duration below the answer for retrieval details. Live updates require an Open WebUI event connection.
 
@@ -22,9 +22,9 @@ One line shows the current step and total elapsed minutes and seconds. It update
 
 If the Valves button is missing, check [Allow Chat Controls and Allow Chat Valves](https://docs.openwebui.com/features/authentication-access/rbac/permissions/) with the administrator. The [custom model controls menu and slider](https://docs.openwebui.com/features/models/) require a server-managed provider model. Slide Pilot uses [UserValves](https://docs.openwebui.com/reference/plugins/arguments-and-valves/) so users can share one Pipe and one copy of the slides.
 
-## Upgrade from 1.5 or 1.6
+## Upgrade from 1.5, 1.6 or 2.0
 
-For unchanged slides, use the 2.0 versions of `package_model.py`, `pipe.py` and `slide_core.py` together. Run the following with the path to your existing package. A packaged `.json` works too.
+For unchanged slides, use the 2.1 versions of `package_model.py`, `pipe.py` and `slide_core.py` together. Run the following with the path to your existing package. A packaged `.json` works too.
 
 ```sh
 python3 package_model.py --refresh data/packages/slide_pilot_vision.py
@@ -32,21 +32,52 @@ python3 package_model.py --refresh data/packages/slide_pilot_vision.py
 
 1. Keep your original file as a backup. The command writes `data/packages/slide_pilot_vision.updated.py` alongside it using only the Python standard library. It reuses the exact snapshot, so large files remain large. It makes no model calls.
 2. In **Admin Panel → Functions**, disable the existing Function, replace its contents with the generated `.updated.py` and save. Keep both files private. Reimporting the old JSON would restore the old code.
-3. Verify private access, `ALLOWED_USERS`, `VISION_MODEL` and `EMBED_MODEL`, then enable the Function. Keep the token and effort settings from your successful test. Start a new chat and send `Check vision settings` as an approved administrator. Look for **Slide Pilot 2.0.0**.
+3. Verify private access, `ALLOWED_USERS`, `VISION_MODEL` and `EMBED_MODEL`, then enable the Function. Keep the token and effort settings from your successful test. Start a new chat and send `Check vision settings` as an approved administrator. Look for **Slide Pilot 2.1.0** and `DOCUMENT_TOOLS=Auto`.
 4. Try your original question at High. For different slides, rerun your original packaging command with the same ID using the updated project files. The packager reuses cached renders and embeddings when inputs and settings match.
 
-Version 2.0 removes the zoom and crop tools, connector guesses, manual view commands and their settings. Previous `TOP_SLIDES` and `SINGLE_IMAGE` values are ignored. To compare slides, ask for both by number. Old geometry in refreshed snapshots is ignored. New packages omit it.
+A quick refresh matches phrases in existing extracted text and OCR. To add PowerPoint’s designated title fields, also update `documents.py` and run your usual packaging command instead of refreshing. For example, use `sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"` for that existing ID. Install the resulting `.py` once. Ordinary text boxes and PDFs still rely on extracted phrases.
+
+Version 2.0 removed the zoom and crop tools, connector guesses, manual view commands and their settings. Previous `TOP_SLIDES` and `SINGLE_IMAGE` values are ignored. To compare slides, ask for both by number. Old geometry in refreshed snapshots is ignored. New packages omit it.
+
+## Automatic document tools
+
+Ask a normal question such as “How does the handoff change between Design.pptx and Operations.pdf?” Naming two files reserves candidates for each. The model can inspect either file, then hand the reader one page from each for a comparison. A supported comparison must cite both. You can also pin a pair directly with “Compare Design.pptx slide 4 with Operations.pdf page 7.”
+
+The Function packages six read-only tools, their argument schemas and the [instructions sent to the model](pipe.py). Open WebUI needs no separate tool installation or MCP server. These tools are private to this Pipe. Users do not type tool names or enable them in chat.
+
+| Model tool | What Inkling can do |
+|---|---|
+| `find_files` | Locate files by name or topic. An empty query lists up to 25 files. |
+| `get_file_outline` | Browse up to 30 headings in slide order, then continue at the indicated page. A short text excerpt stands in for a missing title. |
+| `search_slides` | Try alternate terms against text and OCR anywhere in scope, including outside the initial 25. |
+| `read_text_file` | Inspect up to five consecutive pages of extracted text. |
+| `read_multiple_files` | Check two to five page references side by side. Both text tools return up to 1,200 characters per page and flag truncation. |
+| `read_presentation_document` | Choose one known reference or a pair for a separate full-slide vision request. |
+
+In **Admin Panel → Functions → Slide Pilot → Valves**, `DOCUMENT_TOOLS` defaults to **Auto**. It starts tool selection for two named files, recognizable comparison or document questions, and empty searches. An ordinary lookup can go straight to vision. If the first High read signals missing or partial evidence and there are alternatives to search, the model can look again, excluding that page. When there is only one ranked alternative left in the entire scope, High can read it directly. Choose **Always** to offer tools before every unpinned question, or **Off** for ranked reading alone. Pins, inventory and the `Search:` and `Keywords:` diagnostics bypass planning.
+
+The configured vision model chooses the tools in a separate low-effort, text-only conversation. Each question allows one planning session of up to six tool calls in 30 seconds. Initial planning adds time before vision. Recovery shares the remaining High budget. If the first native tool request is rejected or returns no calls, the Pipe can request JSON actions with the same validation. Failed planning keeps the ranked results. The timer shows progress and the expanded effort summary records tool names. The model decides which tools it needs.
+
+Tools can read only visible slides in the package, restricted to exact filenames when supplied. They cannot open local paths or download files. The reader gets the question and complete images with source labels for comparisons. Tool transcripts and earlier guesses stay out of the visual request. The final answer covers the selected images. This is a targeted lookup and comparison workflow, with a maximum of two images in one comparison.
+
+## Optional Nemotron 3.5 reranking
+
+1. Register the reranker on the existing server-managed Open WebUI connection and grant the intended users access. Set the Function's `RERANK_MODEL` to its exact registered ID, including any WebUI prefix. An example served ID is `nvidia/Nemotron-3.5-Rerank-1B-BF16`. A blank value disables reranking. No packaging change, extra URL or API key is needed.
+2. Start with `RERANK_IMAGES` enabled if your endpoint accepts images. The Pipe derives `/team/classify` from a base ending in `/team/v1` and reuses the connection's authentication. It follows [NVIDIA’s Nemotron 3.5 Rerank 1B serving guide](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-1B-BF16) and expects one raw score per query and document pair.
+3. Test with `Search: Tell me about "Your exact slide title"`. Look for the number reranked, elapsed time, the top five and each candidate's initial and reranker positions. Exact PowerPoint titles take priority, followed by exact opening phrases and contiguous phrase matches. A two-file comparison also preserves a place for each file. Duplicate titles can still be ambiguous.
+
+The Pipe scores up to 25 candidates with up to four requests in flight per question. It keeps five and skips scoring when there is only one match. The default `RERANK_TIMEOUT_SECONDS` is 60 for the entire batch, in addition to the reading budget. On error or timeout it discards partial scores, reports the fallback and uses the previous order. Set `RERANK_IMAGES` to false for a text-only trial.
 
 ## Questions to try
 
 | Message | What it checks |
 |---|---|
 | `List decks` | Shows the available decks and whether hybrid search includes slide image vectors. Calls neither model. |
-| `Search: Where does Saffron route a label mismatch at Canyon depot?` | Shows up to five candidates and their keyword, identifier, text and image ranks where available. Uses at most one query embedding and no vision call. |
-| `High: Where does Saffron route a label mismatch at Canyon depot?` | Searches once and reads each candidate independently until the model answers or reaches the configured limit. |
+| `Search: Where does Saffron route a label mismatch at Canyon depot?` | Shows up to five candidates and their keyword, identifier, text and image ranks where available. Uses at most one query embedding and optional reranking. Skips Inkling. |
+| `High: Where does Saffron route a label mismatch at Canyon depot?` | Reads full slides independently and can use document tools to find another candidate. |
 | `Low: In routing.pptx slide 2, what is the title?` | Reads the specified slide directly. |
 | `Compare the arrows on slides 2 and 3 in flows.pptx` | Sends two full slides together. The provider must accept two images. |
-| `Keywords: Where is Juniper?` | Skips the query embedding for this turn. |
+| `Keywords: Where is Juniper?` | Skips query embedding, reranking and document tools for this turn. |
 
 ## Try it with seven sample slides
 
@@ -76,7 +107,7 @@ python3 package_model.py --extract data/packages/slide_pilot_vision.py --deck "Y
 - Verify with a regular approved account and a separate unapproved account. The latter should have no access to the model. If accidentally granted model access, it should still receive **Access denied** from the Pipe. To suspend all Pipe responses, clear `ALLOWED_USERS` and save.
 - **Trust the server administrators.** Anyone who can read Function code, history, exports or server backups can recover slide contents. Compression provides no encryption. Open WebUI can expose Function names and descriptions to other signed-in users, so avoid sensitive identifiers in those fields. Protect the JSON, generated Python, local cache and chat history as carefully as the original decks. Revocation cannot recall copied answers. Avoid sharing chats outside the audience.
 - Every approved user can query **every slide in the package**. For another audience, put only their approved decks in `decks/`, choose a separate ID and display name, and repeat the access setup. A different ID alone does not filter the files.
-- The Pipe has no direct telemetry client or independent API keys. It routes the question and selected images through Open WebUI to the configured vision model and optionally sends the search question to an embedding model. Verify that these providers, server logging, plugins, chat sharing, telemetry settings and outbound network controls meet your site's requirements. Importing the Function does not change server-wide settings.
+- The Pipe has no direct telemetry client or independent API keys. The vision provider receives the question, selected images and, during planning, filenames, headings and requested text or OCR excerpts. Hybrid search sends the search question to the embedding provider. Optional reranking sends the question and up to 8,000 characters of title and extracted text per candidate, including OCR, plus a slide image up to 1,120 pixels on its longest side if enabled. Verify that these providers, server logging, plugins, chat sharing, telemetry settings and outbound network controls meet your site's requirements. Importing the Function does not change server-wide settings.
 
 ## Package your own PowerPoints and PDFs
 
@@ -157,6 +188,6 @@ sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"
 
 LibreOffice renders PowerPoints during packaging. Native text, OCR text, lossless WebP slide images and optional vectors are saved together. The generated Function combines [pipe.py](pipe.py) and [slide_core.py](slide_core.py) with a compressed data literal. Open WebUI needs Pillow with WebP support, SQLite FTS5 and the built-in Function APIs. There is no runtime PowerPoint conversion, OCR service or tool server.
 
-The Pipe uses the last user message. It combines BM25, identifier matches and optional text and image vector ranks. The vision model receives the complete stored image for each slide it reads. A provider may rescale it. A valid citation indicates which slide was supplied. Verify the answer against the original diagram.
+The Pipe uses the last user message. It combines ordered phrase and title matches, BM25, identifier matches and optional text and image vector ranks. The vision model receives the complete stored image for each slide it reads. A provider may rescale it. A valid citation indicates which slide was supplied. Verify the answer against the original diagram.
 
 Start with a small collection. The full snapshot lives in Function source and is decoded in server memory. Large decks may hit browser, proxy, database or memory limits. For an unlabeled diagram or a keyword miss, ask by exact filename and slide number. If `List decks` works but visual reading fails, check the exact vision model ID, user access and multimodal input support. The existing server must be able to reach that model.
