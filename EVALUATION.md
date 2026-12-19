@@ -66,3 +66,10 @@ If a provider rejects `full coverage` with a generic HTTP 400 or 422, look for a
 
 
 For a diagram with several items, mark each correct destination, wrong destination and unresolved item separately. Test a horizontal path, a tall path, diagonals and a path that crosses the whole page and doubles back. Try a source with a genuinely missing endpoint as a negative control. With the same pinned question, compare `HIGH_DETAIL_IMAGE_MIB=4` and a known accepted larger budget. Record the actual dimensions, encoded size, rejections and correct matches. A smaller payload or a successful request alone does not establish better visual comprehension.
+
+## Test relevance and partial findings
+
+1. Use an unpinned High question where the first result is an unrelated slide with similar vocabulary. Verify how many overview and detail calls it receives. An irrelevant slide should have zero detail calls. A candidate with a specific clue but no supported findings after its first closer read should move on.
+2. Pin the correct slide. Compare its initial findings with the unpinned run. Record relevant slides skipped because the model omitted the visual evidence summary.
+3. Use a known inventory with items on opposite sides of a diagram. Check that a matching task carries supported rows into the result, directs later reads to unresolved items, and flags conflicting readings. Compare the number of identified items to the actual number on the slide.
+4. Repeat the question for just one corner. Verify that the selected region follows the question. A useful close-up may include nearby context. Inspect the requested coordinates and measured image sizes in the effort summary.

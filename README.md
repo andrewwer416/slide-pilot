@@ -1,4 +1,4 @@
-# Slide Pilot 3.3.0 for Open WebUI
+# Slide Pilot 3.4.0 for Open WebUI
 
 Slide Pilot exposes one chat model. Inkling reads the selected text first and calls `render_slide_region` when it needs visual evidence. An ordinary title lookup can finish without rendering a single image. Search still uses Nemotron text and image embeddings when enabled.
 
@@ -130,6 +130,24 @@ If the Valves button is missing, check [Allow Chat Controls and Allow Chat Valve
 The reader receives up to 8,000 characters of text and OCR per selected page. It can answer from that text. For visual questions it can request a whole page or choose a region with normalized coordinates and a long edge of 1,024 to 4,800 pixels. The tool binds the source to the already selected pages. A region request also includes a full overview. For a comparison the reader can request both full pages.
 
 PDFium draws the region directly from the page, preserving vector detail and avoiding a full high-resolution page allocation for a small selection. Each image is limited to approximately 16 megapixels. A low-resolution embedded screenshot and provider-side image scaling can still limit accuracy. Gateways that reject native tool fields can use the validated JSON request fallback. Vision calls receive the question and images separately from the tool conversation.
+
+### How High decides whether to zoom
+
+For an automatically selected PDF-backed slide, High starts with extracted text. If the reader requests pixels and detail review is enabled, its first visual call gets a whole-page overview at up to 2,400 pixels. The relevance check shares this call. It adds no separate model request.
+
+- **Skipped details** means the reader declined the candidate, had no useful answer or gave no concrete basis for zooming. A clearly unrelated text record can be skipped before rendering. High continues to the next candidate if one is available.
+- **Relevant evidence identified** means the reader described a specific visible clue in a short internal summary or supplied at least one definite item finding. The summary stays out of later prompts. The reader can still misjudge relevance or omit the requested summary.
+- **Stopped details** means neither the overview nor the first closer read produced a supported finding. High moves on instead of spending the remaining passes searching that slide.
+
+An explicit slide number bypasses this relevance check. Use a pinned High question to investigate a slide that the automatic search passed over. Low, Medium and two-slide comparisons keep their existing behavior.
+
+### How a partial answer guides the next view
+
+For matching tasks, High asks Inkling for an **Item** and **Finding** table. Each unresolved item can have its own source coordinates. A later view can change those coordinates, resolve the item or add new items. Slide Pilot gives priority to unresolved items that have had the least close-up coverage. The reader gets the original question and remaining labels. Each slide has its own table. Earlier assignments and private reasoning are excluded from the next request.
+
+The effort summary reports the number of items the model could match out of the items it identified. This count cannot detect an item the model missed completely. The Pipe merges well-formed tables by exact, unique item name and flags contradictory assignments as unresolved. Unstructured answers can still request views, but their individual claims cannot be merged reliably.
+
+A question about one part of a slide can use all its passes there. When a slide-wide question has missing items of unknown location, the reader can request `DETAIL SCAN`. For broad questions, High also checks whether two close-ups and the next proposed crop all miss the same outer 40% of the page. In that case it can inspect that area with the overview in one request. This fallback uses the question wording and the actual positions of earlier close-ups. It does not require a fixed tour of the slide.
 
 ### When a larger whole page is rejected
 

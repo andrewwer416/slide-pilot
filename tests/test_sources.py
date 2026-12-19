@@ -330,6 +330,252 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
     def decode_image(self, url):
         return Image.open(io.BytesIO(base64.b64decode(url.split(",")[1])))
 
+    @staticmethod
+    def table(*rows):
+        return "| Item | Finding |\n| --- | --- |\n" + "\n".join(
+            f"| {name} | {value} |" for name, value in rows
+        )
+
+    async def test_partial_feedback_selects_unread_items_and_merges_across_passes(self):
+        self.folder()
+        self.reader.valves.HIGH_DETAIL_RETRIES = 4
+        self.provider.side_effect = [
+            self.tool({}),
+            self.reply(
+                "PARTIAL_ANSWER\nDETAIL [1,2,30,20]\n"
+                + self.table(
+                    ("One", "PRIVATE first assignment"),
+                    ("Two", "? [2,3,48,22]"),
+                    ("Three", "? [40,61,90,99]"),
+                )
+            ),
+            self.reply(
+                "PARTIAL_ANSWER\nDETAIL [1,2,30,20]\n"
+                + self.table(("Two", "Second assignment"), ("Three", "? [46,69,89,98]"))
+            ),
+            self.reply(self.table(("Three", "Third assignment"))),
+        ]
+        with patch.object(self.m, "source_image", wraps=self.m.source_image) as render:
+            result = await self.ask("In File.pdf page 1, match every label.")
+        self.assertIn("3/3 items supported", result)
+        self.assertNotIn("**Partial answer**", result)
+        self.assertIn("| One | PRIVATE first assignment |", result)
+        self.assertIn("| Two | Second assignment |", result)
+        self.assertIn("| Three | Third assignment |", result)
+        self.assertNotIn("? [", result)
+        self.assertEqual(self.provider.await_count, 4)
+        self.assertEqual(
+            [call.args[-1] for call in render.call_args_list],
+            [None, [0, 0, 0.52, 0.26], [0.42, 0.65, 0.93, 1]],
+        )
+        self.assertNotIn("PRIVATE", str(self.provider.await_args_list))
+        last = str(self.provider.await_args.args[1])
+        self.assertIn("Three", last)
+        self.assertNotIn("Second assignment", last)
+        self.assertEqual(len(self.sent_images()), 2)
+
+    async def test_repeated_upper_views_switch_to_missing_side_only_for_broad_question(
+        self,
+    ):
+        self.reader.valves.HIGH_DETAIL_RETRIES = 4
+        for scope, shift in [
+            ("match every item", True),
+            ("match every item in the top row", False),
+            ("identify one icon", False),
+        ]:
+            with self.subTest(scope=scope):
+                self.provider.reset_mock()
+                self.provider.side_effect = [
+                    self.tool({}),
+                    self.reply("PARTIAL_ANSWER\nDETAIL [0,0,38,18]\nFirst group."),
+                    self.reply("PARTIAL_ANSWER\nDETAIL [62,0,100,22]\nSecond group."),
+                    self.reply(
+                        "PARTIAL_ANSWER\nDETAIL [22,4,74,24]\nUnresolved items."
+                    ),
+                    self.reply("Done [S1]."),
+                ]
+                with patch.object(
+                    self.m, "source_image", wraps=self.m.source_image
+                ) as render:
+                    result = await self.ask("In File.pdf page 1, " + scope)
+                self.assertEqual("bottom coverage" in result, shift)
+                self.assertIn("Done", result)
+                region = render.call_args.args[-1]
+                if shift:
+                    self.assertEqual(region, [0, 0.4, 1, 1])
+                    self.assertIn(
+                        "missed the bottom", str(self.provider.await_args.args[1])
+                    )
+                    self.assertEqual(len(self.sent_images()), 2)
+                else:
+                    self.assertLess(region[-1], 0.4)
+
+    def test_adaptive_scope_works_in_both_axes_and_honors_new_targets(self):
+        for first, side in [
+            ((0, 0, 100, 23), "bottom"),
+            ((0, 80, 100, 100), "top"),
+            ((0, 0, 26, 100), "right"),
+            ((72, 0, 100, 100), "left"),
+        ]:
+            work = pipe.ReviewItems()
+            work.focused.append(first)
+            self.assertIsNone(work.next_view("What is this?", None))
+            self.assertEqual(
+                work.next_view("Identify the groups", None, scan=True)[2], side
+            )
+            work.focused.append(first)
+            self.assertIsNone(work.next_view("Identify every group", (0, 0, 100, 100)))
+            self.assertEqual(work.next_view("Identify every group", None)[2], side)
+        work = pipe.ReviewItems()
+        work.focused.append((0, 0, 100, 30))
+        work.update(self.table(("One", "? [5,3,8,10]"), ("Two", "? [50,65,88,90]")))
+        self.assertEqual(work.next_view("Map", (1, 1, 12, 10))[1], "Two")
+
+    async def test_item_review_preserves_partial_on_rejection_and_abstains_on_conflict(
+        self,
+    ):
+        for reply in [
+            NS(status_code=429, body=b"SECRET"),
+            self.reply("False [S2]"),
+            self.reply("SKIP_SLIDE"),
+            self.reply(self.table(("One", "West"), ("Two", "North"))),
+        ]:
+            self.provider.reset_mock()
+            self.provider.side_effect = [
+                self.tool({}),
+                self.reply(
+                    "PARTIAL_ANSWER\n"
+                    + self.table(("One", "East"), ("Two", "? [5,73,28,85]"))
+                ),
+                reply,
+            ]
+            result = await self.ask()
+            self.assertIn("**Partial answer**", result)
+            if "West" in str(reply):
+                self.assertIn("conflicting readings", result)
+                self.assertNotIn("| One | East |", result)
+                self.assertIn("| Two | North |", result)
+            else:
+                self.assertIn("| One | East |", result)
+                self.assertIn("| Two | Unresolved |", result)
+            self.assertNotIn("SECRET", result)
+            self.assertNotIn("False", result)
+
+    def test_feedback_validation_rejects_invalid_table_or_region(self):
+        for bad in [
+            "? [0,2,70,900]",
+            "? [true,0,1,1]",
+            "? [1,0,0,1]",
+            "? []",
+            "Untrusted [S2]",
+        ]:
+            self.assertIsNone(pipe.item_table(self.table(("Row", bad))))
+        self.assertIsNone(pipe.item_table(self.table(("One", "A"), ("One", "B"))))
+        self.assertIsNone(
+            pipe.item_table(
+                self.table(("Name", "value")) + "\nBut the answer is uncertain."
+            )
+        )
+        self.assertEqual(
+            pipe.item_table(self.table(("Label", "? [0.1,0.7,0.5,0.9]")))["Label"],
+            (None, (10, 70, 50, 90)),
+        )
+
+    async def ranked_read(self):
+        folder = self.folder()
+        _, snapshot = self.m.folder_library(str(folder), "local")
+        first = snapshot["slides"][0]
+        return await self.m.answer_slides(
+            self.request,
+            self.who,
+            self.reader.valves,
+            "Match every label",
+            snapshot,
+            [first, dict(first, slide=2)],
+            False,
+            "high",
+            self.m.Elapsed(None),
+        )
+
+    async def test_unrelated_candidate_does_not_spend_a_detail_or_leak_into_second(
+        self,
+    ):
+        for response in [
+            "SKIP_SLIDE\nDETAIL [5,10,50,30]\nPRIVATE",
+            "NEED_MORE\nDETAIL [6,12,70,32]\nToo blurry.",
+            "NEED_MORE\nVISIBLE: None\nDETAIL\nUnrelated.",
+            self.table(("One", "Not shown"), ("Two", "Not shown")),
+            "PARTIAL_ANSWER\nDETAIL\n" + self.table(("One", "? [5,5,45,50]")),
+        ]:
+            self.provider.reset_mock()
+            self.provider.side_effect = [
+                self.tool({"region": [0.1, 0.1, 0.5, 0.5], "resolution": 4800}),
+                self.reply(response),
+                self.tool({}),
+                self.reply(
+                    "PARTIAL_ANSWER\nVISIBLE: A relevant flow diagram.\nDETAIL [60,72,90,95]\nOne supported match."
+                ),
+                self.reply("All verified [S1]."),
+            ]
+            answer, tried = await self.ranked_read()
+            trace = "\n".join(tried)
+            self.assertIn("All verified", answer)
+            self.assertIn("slide 2", answer)
+            self.assertIn("skipped details", trace)
+            self.assertNotIn("Slide 1 · detail", trace)
+            self.assertIn("Slide 2 · detail 1", trace)
+            self.assertEqual(self.provider.await_count, 5)
+            self.assertNotIn(
+                "PRIVATE", answer + trace + str(self.provider.await_args_list)
+            )
+            self.assertNotIn(
+                "A relevant flow diagram", str(self.provider.await_args.args[1])
+            )
+            self.assertEqual(len(self.sent_images(1)), 1)
+            self.assertEqual(
+                self.m.png_dimensions(self.sent_images(1)[0]), (2400, 1200)
+            )
+
+    async def test_text_only_skip_opens_no_images(self):
+        self.provider.side_effect = [
+            self.reply("SKIP_SLIDE\nDETAIL\nPRIVATE"),
+            self.reply("Relevant title [S1]."),
+        ]
+        answer, tried = await self.ranked_read()
+        self.assertIn("Relevant title", answer)
+        self.assertNotIn("PRIVATE", answer + str(tried))
+        self.assertNotIn("render_slide_region", str(tried))
+        self.assertEqual(self.provider.await_count, 2)
+
+    async def test_repeated_unresolved_table_is_not_a_supported_finding(self):
+        self.reader.valves.HIGH_DETAIL_RETRIES = 4
+        blank = self.table(("One", "? [5,65,86,96]"), ("Two", "?"))
+        self.provider.side_effect = [
+            self.tool({}),
+            self.reply("PARTIAL_ANSWER\nVISIBLE: A diagram with labels.\n" + blank),
+            self.reply("PARTIAL_ANSWER\n" + blank),
+            self.reply("Second candidate [S1]."),
+        ]
+        answer, tried = await self.ranked_read()
+        self.assertIn("Second candidate", answer)
+        self.assertIn("stopped details", "\n".join(tried))
+        self.assertEqual(self.provider.await_count, 4)
+
+    async def test_ranked_candidate_stops_after_one_unproductive_detail(self):
+        self.reader.valves.HIGH_DETAIL_RETRIES = 4
+        self.provider.side_effect = [
+            self.tool({}),
+            self.reply(
+                "NEED_MORE\nVISIBLE: A small matching table.\nDETAIL [4,20,60,70]\nToo fine."
+            ),
+            self.reply("NEED_MORE\nDETAIL [70,20,80,30]\nNothing verified."),
+            self.reply("Second candidate [S1]."),
+        ]
+        answer, tried = await self.ranked_read()
+        self.assertIn("Second candidate", answer)
+        self.assertIn("stopped details", "\n".join(tried))
+        self.assertEqual(self.provider.await_count, 4)
+
     async def test_distant_regions_keep_both_closeups_and_original_overview(self):
         self.folder()
         self.provider.side_effect = [
