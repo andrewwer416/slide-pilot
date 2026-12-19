@@ -73,12 +73,3 @@ For a diagram with several items, mark each correct destination, wrong destinati
 2. Pin the correct slide. Compare its initial findings with the unpinned run. Record relevant slides skipped because the model omitted the visual evidence summary.
 3. Use a known inventory with items on opposite sides of a diagram. Check that a matching task carries supported rows into the result, directs later reads to unresolved items, and flags conflicting readings. Compare the number of identified items to the actual number on the slide.
 4. Repeat the question for just one corner. Verify that the selected region follows the question. A useful close-up may include nearby context. Inspect the requested coordinates and measured image sizes in the effort summary.
-5. Include a visible item with no link near a labeled destination, a connected item in a similar position, an item with an unreadable path and an item absent from the slide. Expect **No connection**, the destination label, **Unresolved** and **Not shown** respectively. Count false assignments to disconnected items separately from missed real connections.
-6. Repeat the same pinned question three times with the same model, effort and image budget. Record correct matches, correct disconnected items, false assignments, unresolved rows and omitted items per run. Review any disputed item against the original. A repeated model answer can still be wrong.
-
-## Check live review in Open WebUI
-
-1. Ask a High question with a known item list. Check that the provisional table changes in the same message, that the active item follows the requested region and that the counter continues. A prose partial may show a text excerpt instead.
-2. Repeat unpinned with a tool-selected candidate. Review the effort summary for the basis of each closer read. Check that a missing visual evidence line can be recovered and a clearly unrelated candidate still moves on.
-3. Stop during a detail read, then run another question to completion. Check that the previous draft has cleared and that reloading the completed chat shows only the final answer and effort summary.
-4. Compare the final assignments to the answer key. The count of matched items measures progress and can include incorrect assignments.
