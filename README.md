@@ -1,4 +1,4 @@
-# Slide Pilot 3.4.0 for Open WebUI
+# Slide Pilot 3.4.1 for Open WebUI
 
 Slide Pilot exposes one chat model. Inkling reads the selected text first and calls `render_slide_region` when it needs visual evidence. An ordinary title lookup can finish without rendering a single image. Search still uses Nemotron text and image embeddings when enabled.
 
@@ -196,10 +196,13 @@ High asks the reader to follow connections through bends, diagonals, crossings a
 |---|---|
 | **Continuous region** | One fresh PDF render spanning two areas and the space between them. This works along either axis. High favors continuity when a path was clipped or the larger view can retain both regions' pixel scale before sizing. |
 | **Retained** | Two separate close-ups for distant regions plus the original overview. High no longer enlarges the overview solely because a second region was requested. |
-| **Whole source page** | One uninterrupted view when the reader asks for `DETAIL PAGE` or a path leaves a crop in an unknown direction. If the page has already been inspected at the maximum setting, High can try overlapping sections. |
+| **Whole source page** | One uninterrupted view when the reader asks for `DETAIL PAGE` or a path leaves a crop in an unknown direction. |
+| **Full-page trace** | After a close-up, High can return once to the complete page, even if it already read that page at maximum resolution. A request such as “the landing points need a full-page trace” can trigger this pass. The reader gets one image, the previous crop boundaries and any unresolved item names. |
 | **Full coverage** | The overview and two overlapping sections spanning the long axis of the page. The central 20% appears in both. The model can ask for these with `DETAIL OVERLAP`. |
 
 A partial answer that identifies unresolved matches can trigger another inspection within the configured time and pass limits. If the path continues outside the actual PDF page, Slide Pilot cannot recover the missing portion.
+
+The trace uses one of the existing High detail passes. An overview followed by a whole source page, a close-up and a full-page trace needs `HIGH_DETAIL_RETRIES` of at least 3. If the requested view after a close-up would repeat an exhausted set of overlapping views, High can use the trace there too. The same time and image limits apply.
 
 If a provider rejects several images with a generic HTTP 400 or 422 or reports an input limit, High can retry with one PNG. **Overview + close-up** keeps the complete page and the requested close-ups separated by gray gaps. For overlapping sections, the fallback may use the specifically clipped side together with the overview, or one complete page when the location is unclear. High avoids repeating the rejected image count or a larger count for that slide during that review. Authentication, authorization, rate limits and explicit content filtering do not trigger this fallback.
 

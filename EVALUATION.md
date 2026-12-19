@@ -69,6 +69,8 @@ For a diagram with several items, mark each correct destination, wrong destinati
 
 ## Test relevance and partial findings
 
+For a path that leaves a close-up, allow at least three High detail passes. If the reader requests the full page after an earlier whole-page detail and a crop, check for **full-page trace** with a single image in the effort summary. Verify the actual endpoint against the original slide. Record whether previously supported answers survived and whether the trace changed the disputed match.
+
 1. Use an unpinned High question where the first result is an unrelated slide with similar vocabulary. Verify how many overview and detail calls it receives. An irrelevant slide should have zero detail calls. A candidate with a specific clue but no supported findings after its first closer read should move on.
 2. Pin the correct slide. Compare its initial findings with the unpinned run. Record relevant slides skipped because the model omitted the visual evidence summary.
 3. Use a known inventory with items on opposite sides of a diagram. Check that a matching task carries supported rows into the result, directs later reads to unresolved items, and flags conflicting readings. Compare the number of identified items to the actual number on the slide.

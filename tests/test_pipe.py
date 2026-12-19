@@ -283,7 +283,7 @@ class StandalonePipe(unittest.TestCase):
         self.assertNotIn("diagram", row)
         self.assertNotIn("boxes", row)
         code = (self.root / "demo.py").read_text()
-        self.assertIn("version: 3.4.0", code)
+        self.assertIn("version: 3.4.1", code)
         for legacy in [
             "zoom_slide",
             "AUTO_ZOOM",

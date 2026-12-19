@@ -633,6 +633,112 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.sent_images()[0], self.sent_images(1)[0])
                 self.assertNotIn("PRIVATE", str(self.provider.await_args_list))
 
+    def test_page_trace_request_in_prose(self):
+        for reply in [
+            "The lines left the close up edges. Exact landing points need a full page trace.",
+            "The connectors exit the close-up, requiring a full-slide view.",
+            "PARTIAL_ANSWER\nSome labels are legible. A full-page trace is needed.",
+            "NEED_MORE\nI need to trace both routes across the entire slide.",
+            "The paths leave the close-up, with endpoints needing a full‑page trace.",
+            "PARTIAL_ANSWER\nDETAIL\nThe landing points require a whole page view.",
+        ]:
+            clean, needed, box, clipped = pipe.detail_signal(reply)
+            self.assertTrue(needed, reply)
+            self.assertEqual(box, (0, 0, 100, 100))
+            self.assertFalse(clipped)
+            self.assertNotEqual(pipe.ranked_result(clean)[0], "Answer")
+        for reply in [
+            "No full-page trace is needed. All endpoints are clear.",
+            "I don't need the full slide. The value is 7.",
+            "A full-page trace shows that the destination is South.",
+            "The left close-up shows the label. I followed the line to North.",
+            "The path left the close-up but the overview confirms the answer.",
+            "SKIP_SLIDE\nA different slide needs a full page trace.",
+        ]:
+            self.assertFalse(pipe.detail_signal(reply)[1], reply)
+
+    async def test_return_to_one_page_after_whole_then_crop(self):
+        self.folder()
+        self.reader.valves.HIGH_DETAIL_RETRIES = 4
+        for request in [
+            "The lines left the close-up edges. Exact landing points need a full-page trace.",
+            "PARTIAL_ANSWER\nDETAIL PAGE\nThe paths cross the crop boundary.",
+        ]:
+            self.provider.reset_mock()
+            self.provider.side_effect = [
+                self.tool({}),
+                self.reply("PARTIAL_ANSWER\nDETAIL PAGE\nA diagram is visible."),
+                self.reply(
+                    "PARTIAL_ANSWER\n"
+                    + self.table(("A", "PRIVATE"), ("B", "? [12,66,56,82]"))
+                ),
+                self.reply(request),
+                self.reply(self.table(("B", "South"))),
+            ]
+            with patch.object(
+                self.m, "source_image", wraps=self.m.source_image
+            ) as render:
+                result = await self.ask("In File.pdf page 1, map each item.")
+            self.assertIn("| A | PRIVATE |", result)
+            self.assertIn("| B | South |", result)
+            self.assertIn("full-page trace", result)
+            self.assertNotIn("full coverage", result)
+            self.assertEqual(self.provider.await_count, 5)
+            self.assertEqual(
+                [len(self.sent_images(i)) for i in (1, 2, 3, 4)], [1, 1, 2, 1]
+            )
+            self.assertEqual(render.call_args.args[-2:], (4800, None))
+            self.assertEqual(self.m.png_dimensions(self.sent_images()[0]), (4800, 2400))
+            prompt = str(self.provider.await_args.args[1])
+            self.assertIn("[8.0, 62.0, 60.0, 86.0]", prompt)
+            self.assertIn('["B"]', prompt)
+            self.assertNotIn("PRIVATE", prompt)
+            self.assertNotIn("Exact landing points", prompt)
+
+    async def test_duplicate_overlap_can_fall_back_to_trace_only_once(self):
+        self.reader.valves.HIGH_DETAIL_RETRIES = 6
+        partial = "PARTIAL_ANSWER\nDETAIL OVERLAP\nFirst item confirmed."
+        self.provider.side_effect = [
+            self.tool({}),
+            self.reply(partial),
+            self.reply(partial),
+            self.reply("NEED_MORE\nDETAIL PAGE\nStill not clear."),
+        ]
+        result = await self.ask()
+        self.assertIn("First item confirmed.", result)
+        self.assertIn("full-page trace", result)
+        self.assertIn("Full-page trace already completed", result)
+        self.assertNotIn("No new detail view", result)
+        self.assertEqual(self.provider.await_count, 4)
+        self.assertEqual(len(self.sent_images()), 1)
+        self.assertIn(
+            "[[0, 0, 60, 100], [40, 0, 100, 100]]",
+            str(self.provider.await_args.args[1]),
+        )
+
+    async def test_page_trace_respects_limit_and_retries_a_smaller_page(self):
+        for limit in (1, 2):
+            self.reader.valves.HIGH_DETAIL_RETRIES = limit
+            self.provider.reset_mock()
+            self.provider.side_effect = [
+                self.tool({}),
+                self.reply("PARTIAL_ANSWER\nDETAIL [20,10,70,50]\nA fact."),
+                self.reply("One item is clear. The rest need a full page trace."),
+                NS(status_code=422, body=b"unknown"),
+                self.reply("Recovered all items [S1]."),
+            ]
+            result = await self.ask()
+            if limit == 1:
+                self.assertIn("High detail limit reached (1)", result)
+                self.assertEqual(self.provider.await_count, 3)
+            else:
+                self.assertIn("Recovered all items", result)
+                self.assertIn("Retrying the same whole page at up to 3200px", result)
+                self.assertIn(
+                    "[16.0, 6.0, 74.0, 54.0]", str(self.provider.await_args.args[1])
+                )
+                self.assertEqual([len(self.sent_images(i)) for i in (3, 4)], [1, 1])
+
     async def test_clipped_path_can_leave_and_reenter_a_view_at_any_edge(self):
         self.folder()
         for marker in [
