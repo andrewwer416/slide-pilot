@@ -1,7 +1,7 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 3.1.4
+version: 3.2.0
 """
 
 import asyncio
@@ -11,6 +11,7 @@ import io
 import json
 import re
 import threading
+import time
 import zlib
 from functools import lru_cache
 from typing import Literal
@@ -144,10 +145,8 @@ def local_renderer_check():
     try:
         import pypdfium2 as pdfium
 
-        with (
-            vars(pdfium).setdefault("_slide_pilot_render_lock", threading.Lock()),
-            pdfium.PdfDocument.new() as doc,
-        ):
+        lock = vars(pdfium).setdefault("_slide_pilot_render_lock", threading.Lock())
+        with lock, pdfium.PdfDocument.new() as doc:
             page = doc.new_page(96, 48)
             bitmap = page.render()
             try:
@@ -622,7 +621,13 @@ async def vision_settings(request, valves):
         f"RERANK_IMAGES={valves.RERANK_IMAGES}",
         f"RERANK_TIMEOUT_SECONDS={valves.RERANK_TIMEOUT_SECONDS}",
     ]
-    model = valves.VISION_MODEL.strip()
+    model = valves.HIGH_VISION_MODEL.strip() or valves.VISION_MODEL.strip()
+    if valves.HIGH_VISION_MODEL.strip():
+        lines.append(
+            "HIGH_VISION_MODEL configured. Saved settings below apply to High."
+        )
+    else:
+        lines.append("HIGH_VISION_MODEL blank. All efforts use VISION_MODEL.")
     if not model:
         return "\n\n".join(lines + ["Set VISION_MODEL in the Function Valves."])
     try:
@@ -635,7 +640,10 @@ async def vision_settings(request, valves):
         params = saved.params.model_dump() if saved else {}
         params.update(params.pop("custom_params", None) or {})
     except VisionFailure as exc:
-        return "\n\n".join(lines + [str(exc)])
+        message = str(exc)
+        if valves.HIGH_VISION_MODEL.strip():
+            message = message.replace("VISION_MODEL", "HIGH_VISION_MODEL")
+        return "\n\n".join(lines + [message])
     except Exception:
         return "\n\n".join(lines + ["Could not read saved vision model settings."])
 
@@ -1445,7 +1453,8 @@ VIEW_REQUEST = re.compile(
 # supported answer with an incidental caveat about an unreadable footer.
 VISUAL_LIMIT = re.compile(
     r"\b(?:resolution|pixels?|pixelated|blurr(?:y|ed)|illegible|unreadable|"
-    r"too (?:small|fine|thin|faint|dense)|not (?:clearly )?(?:legible|readable|resolvable)|"
+    r"(?:low|poor|weak|insufficient)[ -]contrast|too (?:small|fine|thin|faint|dense)|"
+    r"not (?:clearly )?(?:legible|readable|resolvable)|"
     r"higher detail|closer (?:look|view)|zoom(?:ed|ing)?|finer detail|"
     r"(?:cannot|can't|couldn't|unable to) (?:read|resolve|distinguish))\b",
     re.I,
@@ -1605,6 +1614,9 @@ def detail_parts(question, overview, views, can_retry):
             "across boundaries. An edge of a detail view is not the end of a visible feature. "
             "Match shared landmarks in the percent bounds. If a feature leaves one view, follow it "
             "in the complete slide and any other view before declaring it cut off. "
+            "For a multi-item task, check every item independently against its assigned destination, "
+            "then verify the correspondence in reverse. Account for each requested item once. "
+            "Do not infer a relationship just from proximity or a crossing. Flag any unresolved items individually. "
             "Give a complete answer only where the evidence supports it. Never fill gaps by guessing. "
             "If you can only verify part, start with PARTIAL_ANSWER then give the supported findings and limitations. "
             "If none can be verified, start with NEED_MORE and explain. "
@@ -1808,6 +1820,33 @@ class SourceReview:
         )
 
 
+def image_diagnostic(parts):
+    """Report only input dimensions and encoded length, never image data or text."""
+    sizes = []
+    length = 0
+    for part in parts:
+        if part.get("type") != "image_url":
+            continue
+        url = part["image_url"]["url"]
+        if not url.startswith("data:image/png;base64,"):
+            continue
+        offset = url.index(",") + 1
+        try:
+            header = base64.b64decode(url[offset : offset + 32], validate=True)
+            if header[:8] != b"\x89PNG\r\n\x1a\n" or len(header) != 24:
+                continue
+            w = int.from_bytes(header[16:20], "big")
+            h = int.from_bytes(header[20:24], "big")
+        except ValueError:
+            continue
+        sizes.append(f"{w}×{h}")
+        length += len(url) - offset
+    stamp = time.strftime("%H:%M:%S UTC", time.gmtime())
+    if not sizes:
+        return stamp
+    return f"{stamp} · {', '.join(sizes)} · {length / 1048576:.2f} MiB base64"
+
+
 async def read_detail(request, user, valves, parts, deadline):
     remaining = deadline - asyncio.get_running_loop().time()
     if remaining <= 0:
@@ -1883,45 +1922,44 @@ async def inspect_details(
         timer.stage = prefix + " · High"
         can_retry = attempt < valves.HIGH_DETAIL_RETRIES
         parts = detail_parts(question, overview, views, can_retry)
+        sent = image_diagnostic(parts)
         try:
             try:
                 reply = await read_detail(request, user, valves, parts, deadline)
             except VisionFailure as exc:
                 count_limit = "Image count limit" in str(exc)
-                if (
-                    not review
-                    or views[0][0] is None
-                    or not (count_limit or isinstance(exc, VisionInputRejected))
+                if not review or not (
+                    count_limit or isinstance(exc, VisionInputRejected)
                 ):
                     raise
-                trace.append(f"{prefix} · {exc}")
+                whole = views[0][0] is None
+                if whole and (count_limit or not review.reduce_whole()):
+                    raise
+                # One smaller transport retry per pass. A rejected payload
+                # provides no evidence and should not displace the next read.
+                trace.append(f"{prefix} · {sent} · {exc}")
                 if now() >= deadline:
                     raise VisionFailure(
                         "Detail review stopped at the High time budget."
                     ) from None
                 timer.stage = (
-                    f"Preparing a single image for slide {row['slide']} · High"
+                    f"Preparing a smaller input for slide {row['slide']} · High"
                 )
-                label, parts = await review.single_image(
-                    question, views, box, answer, can_retry, count_limit
-                )
+                if whole:
+                    label = f"Retrying the same whole page at up to {review.max_edge}px"
+                    parts = detail_parts(
+                        question, None, [(None, await review.whole())], can_retry
+                    )
+                else:
+                    label, parts = await review.single_image(
+                        question, views, box, answer, can_retry, count_limit
+                    )
                 prefix = f"Slide {row['slide']} · detail {attempt} · {label}"
                 timer.stage = prefix + " · High"
+                sent = image_diagnostic(parts)
                 reply = await read_detail(request, user, valves, parts, deadline)
         except (SourceError, VisionFailure) as exc:
-            trace.append(f"{prefix} · {now() - start:.1f}s · {exc}")
-            if (
-                review
-                and can_retry
-                and isinstance(exc, VisionInputRejected)
-                and len(views) == 1
-                and views[0][0] is None
-                and review.reduce_whole()
-            ):
-                trace.append(
-                    f"Retrying the same whole page at up to {review.max_edge}px."
-                )
-                continue
+            trace.append(f"{prefix} · {sent} · {now() - start:.1f}s · {exc}")
             if native and (
                 "HTTP 413" in str(exc) or "Context limit exceeded" in str(exc)
             ):
@@ -1936,7 +1974,7 @@ async def inspect_details(
         ):
             trace.append(f"{prefix} · invalid citations. Kept the earlier findings.")
             break
-        trace.append(f"{prefix} · {now() - start:.1f}s · {status}")
+        trace.append(f"{prefix} · {sent} · {now() - start:.1f}s · {status}")
         if status == "Answer":
             return reply
         if status == "Partial answer":
@@ -2181,6 +2219,10 @@ class Pipe:
             default="",
             description="Exact model ID of an approved vision model already connected in Open WebUI.",
         )
+        HIGH_VISION_MODEL: str = Field(
+            default="",
+            description="Optional approved Open WebUI model ID for High only. Blank uses VISION_MODEL. The upstream deployment controls its own input limits.",
+        )
         VISION_MAX_TOKENS: int = Field(
             default=0,
             ge=0,
@@ -2205,8 +2247,8 @@ class Pipe:
         HIGH_DETAIL_RETRIES: int = Field(
             default=2,
             ge=0,
-            le=2,
-            description="Extra High reads per slide for unresolved visual detail. Uses the same High deadline. Zero disables retries.",
+            le=10,
+            description="Extra High reads per slide, within the shared deadline. A rejected input can be retried once within the same pass. Zero disables detail review.",
         )
         HIGH_MAX_SLIDES: int = Field(
             default=3,
@@ -2341,7 +2383,18 @@ class Pipe:
             return immediate
         level = selected_effort(identity, command)
         comparison = isinstance(deck, tuple)
-        model = self.valves.VISION_MODEL.strip()
+        reader = self.valves
+        if level == "high" and reader.HIGH_VISION_MODEL.strip() and command != "search":
+            # Per-turn copy prevents changing the deployment used by concurrent chats.
+            high = reader.HIGH_VISION_MODEL.strip()
+            if high == body.get("model"):
+                return "Set HIGH_VISION_MODEL to an underlying vision model ID."
+            try:
+                check_vision_model(request, high)
+            except VisionFailure as exc:
+                return str(exc).replace("VISION_MODEL", "HIGH_VISION_MODEL")
+            reader = reader.model_copy(update={"VISION_MODEL": high})
+        model = reader.VISION_MODEL.strip()
         if command != "search" and (not model or model == body.get("model")):
             return "Set VISION_MODEL in the Function valves to an existing vision model ID."
         from open_webui.models.users import Users
@@ -2426,7 +2479,7 @@ class Pipe:
                 + ("" if pins else method + "\n\n")
                 + search_report(candidates, pins)
             )
-        trace = []
+        trace = ["High used HIGH_VISION_MODEL."] if reader is not self.valves else []
         recovery = None
         enabled = (
             not pins and command != "keywords" and self.valves.DOCUMENT_TOOLS != "Off"
@@ -2447,7 +2500,7 @@ class Pipe:
         if plan_first:
             tools = DocumentTools(rows, deck)
             selected = await choose_documents(
-                request, user, self.valves, question, tools, candidates, timer, trace
+                request, user, reader, question, tools, candidates, timer, trace
             )
             if len(selected) == 2:
                 candidates, comparison = selected, True
@@ -2478,7 +2531,7 @@ class Pipe:
             answer, tried = await answer_slides(
                 request,
                 user,
-                self.valves,
+                reader,
                 question,
                 snapshot,
                 candidates,

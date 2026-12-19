@@ -206,6 +206,7 @@ class StandalonePipe(unittest.TestCase):
             {
                 "ALLOWED_USERS",
                 "VISION_MODEL",
+                "HIGH_VISION_MODEL",
                 "VISION_MAX_TOKENS",
                 "VISION_MAX_IMAGE_EDGE",
                 "EMBED_MODEL",
@@ -279,7 +280,7 @@ class StandalonePipe(unittest.TestCase):
         self.assertNotIn("diagram", row)
         self.assertNotIn("boxes", row)
         code = (self.root / "demo.py").read_text()
-        self.assertIn("version: 3.1.4", code)
+        self.assertIn("version: 3.2.0", code)
         for legacy in [
             "zoom_slide",
             "AUTO_ZOOM",

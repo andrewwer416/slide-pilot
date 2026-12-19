@@ -1,4 +1,4 @@
-# Slide Pilot 3.1.4 for Open WebUI
+# Slide Pilot 3.2.0 for Open WebUI
 
 Slide Pilot exposes one chat model. Inkling reads the selected text first and calls `render_slide_region` when it needs visual evidence. An ordinary title lookup can finish without rendering a single image. Search still uses Nemotron text and image embeddings when enabled.
 
@@ -135,9 +135,30 @@ PDFium draws the region directly from the page, preserving vector detail and avo
 
 Keep `VISION_MAX_IMAGE_EDGE=4800` for the full resolution range. This shared Valve applies to every PDF render, including the first read, overviews, close-ups and High retries. It controls the maximum long edge of each individual image. Reduce it only for a known provider limit. `VISION_MAX_TOKENS` controls output tokens separately. A value of `0` omits that parameter from the Pipe's request.
 
-For example, High may read a 2,400-pixel page, get a partial answer and request a 4,800-pixel whole page. If the provider rejects that larger input and a detail pass remains, Slide Pilot tries the same page at 3,200 pixels. This uses the remaining High time and detail budget. The next slide or question can use the full resolution again. The effort summary shows both attempts. A generic HTTP 400 or 422 does not identify the provider's exact limit. If the smaller request also fails, check the provider's validation error before changing the model settings.
+For example, High may read a 2,400-pixel page, get a partial answer and request a 4,800-pixel whole page. If the provider rejects that larger input, Slide Pilot can try the same page at 3,200 pixels during the same detail pass. A partial answer citing low contrast can then trigger another review with overlapping views. A matching question asks the reader to verify the assignments in both directions. The next slide or question can use the full resolution again.
 
-High can request up to `HIGH_DETAIL_RETRIES` additional visual reads per single slide (default 2) within the existing shared deadline. A failed closer read preserves partial findings. The renderer is an internal tool of the Pipe. No MCP client or user tool installation is required.
+High can request up to `HIGH_DETAIL_RETRIES` additional visual reads per single slide (default 2, range 0–10). A rejected input can be retried once per pass. All calls count toward the shared time budget and may increase provider usage. A failed closer read preserves partial findings. The renderer is an internal tool of the Pipe. No MCP client or user tool installation is required.
+
+### Check the gateway before increasing limits
+
+An HTTP 400 or 422 alone does not identify a capacity limit. Expand the effort summary and note the UTC time of the rejected detail request. The dimensions and encoded image size describe what the Pipe submitted to WebUI. The final HTTP request can differ. To check [Docker logs](https://docs.docker.com/reference/cli/docker/container/logs/) locally from the updated project directory, run these commands on the authorized Docker host.
+
+```sh
+docker ps --format 'table {{.Names}}\t{{.Image}}'
+C=open-webui
+docker logs --since 30m --tail 5000 --timestamps "$C" 2>&1 | python3 vision_logs.py
+```
+
+Substitute each relevant container name for `open-webui`. For Podman, substitute `podman` for `docker`. The [filter](vision_logs.py) prints only UTC timestamps, recognized categories and line counts. It scans the first 64 KiB per line. It does not write logs to disk. Compare the time with the failed attempt and check adjacent seconds for processing delays. A shared server may have unrelated errors. The absence of a match is inconclusive. If Inkling runs elsewhere, its owner needs to check the provider logs for that time. Keep all raw logs, container names and credentials private.
+
+| Log hint | What the operator should check |
+|---|---|
+| Request size or HTTP 413 | Request body limits at each proxy and gateway |
+| Image dimensions or count | The vision service's limits on dimensions, pixel count and number of images |
+| Context length | The model's combined input and output budget and saved model parameters |
+| Input validation or only HTTP 400 or 422 | The provider's specific validation error before raising any limits |
+
+If the operator exposes a higher-capacity deployment, register it as an approved provider model in Open WebUI and grant the intended users access. Set `HIGH_VISION_MODEL` in the Pipe to that registered ID. High will use it for document planning and slide reading. Low and Medium continue to use `VISION_MODEL`. Check that both deployments are approved to receive the same slide content. Keep the override blank to use the original deployment for all efforts. `Check vision settings` reports which setting is active and inspects saved parameters for the High deployment.
 
 ### When Inkling sends invalid render arguments
 
@@ -210,7 +231,7 @@ Tested on Open WebUI v0.13.4-slim using simulated upstream model responses. Othe
 
 ## Vision settings and troubleshooting
 
-- `VISION_MODEL` selects the registered deployment. Low and Medium request `reasoning_effort=low` and `medium`. High requests `xhigh` by default. If your provider only accepts `high`, set `HIGH_REASONING_EFFORT` to `high`. All three levels use the same model.
+- `VISION_MODEL` selects the default deployment. Low and Medium request `reasoning_effort=low` and `medium`. High requests `xhigh` by default and can use a separate `HIGH_VISION_MODEL`. If your provider only accepts `high`, set `HIGH_REASONING_EFFORT` to `high`.
 - `HIGH_MAX_SLIDES` accepts 1 through 5 and defaults to 3. `HIGH_TIMEOUT_SECONDS` defaults to 900, shared across candidates. An intervening proxy or the provider can end the request sooner.
 - `VISION_MAX_TOKENS=0` leaves the token budget to the provider. Open WebUI may retain older saved values. `Check vision settings` reports limits and conflicting model settings to approved administrators without printing prompts or credentials. A response with `finish_reason=length` indicates truncation. A response with `finish_reason=stop` and no final answer can also indicate a chat template or reasoning parser issue.
 - If search succeeds but the diagram remains unclear, try the same question on a pinned slide. To check a 2,400-pixel view of the source, use the packaging image to render a PNG beside the data package. Inspect it locally or in another approved vision chat.

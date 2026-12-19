@@ -518,13 +518,64 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload["reasoning_effort"], "xhigh")
             self.assertNotIn("max_tokens", payload)
 
+    async def test_rejected_large_page_leaves_a_read_for_a_partial_match(self):
+        self.folder()
+        self.provider.side_effect = [
+            self.tool({"resolution": 2400}),
+            self.reply("PARTIAL_ANSWER\nDETAIL\nSome groups visible."),
+            NS(status_code=400, body=b"unknown upstream issue SECRET"),
+            self.reply(
+                "PARTIAL_ANSWER\nThirteen assignments are clear. Low contrast hides the rest [S1]."
+            ),
+            self.reply("All assignments verified [S1]."),
+        ]
+        result = await self.ask()
+        self.assertIn("All assignments verified", result)
+        self.assertIn("detail 1 · Retrying the same whole page at up to 3200px", result)
+        self.assertIn("detail 2 · `render_slide_region` · full coverage", result)
+        self.assertIn("4800×2400", result)
+        self.assertIn("3200×1600", result)
+        self.assertIn("MiB base64", result)
+        self.assertIn("UTC", result)
+        self.assertNotIn("SECRET", result)
+        self.assertNotIn("Thirteen", str(self.provider.await_args.args[1]))
+        self.assertEqual(self.provider.await_count, 5)
+        self.assertEqual(len(self.sent_images()), 3)
+        self.assertIn(
+            "check every item independently", str(self.provider.await_args.args[1])
+        )
+
+    async def test_high_deployment_is_isolated_and_missing_model_fails_closed(self):
+        self.reader.valves.HIGH_VISION_MODEL = "special"
+        self.request.app.state.MODELS["special"] = {"id": "special"}
+        self.provider.side_effect = [
+            self.tool({"resolution": 1024}),
+            self.reply("PARTIAL_ANSWER\nDETAIL [40,50,70,75]\nCheck this."),
+            self.reply("High result [S1]."),
+            self.reply("Low result [S1]."),
+            self.reply("Medium result [S1]."),
+        ]
+        for level in ("High", "Low", "Medium"):
+            result = await self.ask(level + ": " + self.q)
+            self.assertIn(level + " result", result)
+            self.assertEqual("High used HIGH_VISION_MODEL" in result, level == "High")
+        self.assertEqual(
+            [r.args[1]["model"] for r in self.provider.await_args_list],
+            ["special", "special", "special", "vision", "vision"],
+        )
+        self.assertEqual(self.reader.valves.VISION_MODEL, "vision")
+        self.reader.valves.HIGH_VISION_MODEL = "missing"
+        self.assertIn("HIGH_VISION_MODEL was not found", await self.ask())
+        self.assertEqual(self.provider.await_count, 5)
+        self.assertIn("File.pdf", await self.ask("List decks"))
+
     async def test_rejection_respects_remaining_reads_and_preserves_partial(self):
         for status, reason, limit, expected in [
             (401, b"secret", 2, 3),
             (429, b"secret", 2, 3),
             (400, b"xhigh unsupported", 2, 3),
             (400, b"content policy", 2, 3),
-            (400, b"unrecognized", 1, 3),
+            (400, b"unrecognized", 1, 4),
             (422, b"unrecognized", 2, 4),
             (413, b"secret", 2, 4),
             (400, b"image too large", 2, 4),
