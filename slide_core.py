@@ -5,10 +5,14 @@ import io
 import math
 import re
 import sqlite3
+import stat
 import struct
+import sys
 import threading
 import unicodedata
+from array import array
 from collections import Counter, defaultdict
+from pathlib import Path
 
 STOP = set(
     "a an at is in it as of to on the what which how this that show shows does are were about please slide slides where from with into for and can who explain between there have diagram image describe".split()
@@ -29,6 +33,99 @@ def cosine(a, b):
 
 class SourceError(ValueError):
     """Static, safe diagnostic for the Open WebUI response."""
+
+
+def library_stat(path):
+    """Only accept regular files from the private, administrator-owned directory."""
+    try:
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode):
+            return info
+    except OSError:
+        pass
+    raise SourceError(
+        "Cannot read the library file. Check LIBRARY_DIR, the mount and file permissions."
+    )
+
+
+def folder_pdf(snapshot, digest):
+    # Never accept paths or filenames from the index, a chat message or a model.
+    if not re.fullmatch(r"[0-9a-f]{64}", digest) or digest not in snapshot["sources"]:
+        raise SourceError("Invalid library source.")
+    path = snapshot["folder"] / (digest + ".pdf")
+    if library_stat(path).st_size != snapshot["sources"][digest]:
+        raise SourceError("Incomplete library PDF. Republish the folder.")
+    return path
+
+
+def folder_library(directory, identifier, cached=None):
+    """Load the atomic index once per revision. Leave source PDFs on disk."""
+    import json
+
+    try:
+        root = Path(directory)
+        if not root.is_absolute() or root.resolve() != root:
+            raise SourceError(
+                "Set LIBRARY_DIR to the absolute library folder inside the WebUI container."
+            )
+        index = root / "library.json"
+        info = library_stat(index)
+        stamp = (
+            index,
+            info.st_dev,
+            info.st_ino,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
+        if cached and cached[0] == stamp:
+            return cached
+        snapshot = json.loads(index.read_bytes())
+        if (
+            snapshot.get("format") != "pdf-folder-v1"
+            or snapshot.get("id") != identifier
+        ):
+            raise SourceError(
+                "Wrong library format or ID. Check LIBRARY_DIR and the packaged Pipe ID."
+            )
+        if not snapshot["slides"] or not snapshot["sources"]:
+            raise ValueError
+        for digest, size in snapshot["sources"].items():
+            if (
+                not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or type(size) is not int
+                or size <= 0
+            ):
+                raise ValueError
+        for key, encoded in snapshot["vectors"].items():
+            vector = array("f")
+            vector.frombytes(base64.b64decode(encoded, validate=True))
+            if sys.byteorder != "little":
+                vector.byteswap()
+            if len(vector) != snapshot["dimensions"]:
+                raise ValueError
+            snapshot["vectors"][key] = vector
+        for row in snapshot["slides"]:
+            if (
+                row["source"] not in snapshot["sources"]
+                or type(row["page"]) is not int
+                or row["page"] < 1
+            ):
+                raise ValueError
+            if snapshot["style"]:
+                keys = row["vectors"] + (
+                    [row["image_vector"]] if "image_vector" in row else []
+                )
+                if not keys or any(k not in snapshot["vectors"] for k in keys):
+                    raise ValueError
+        snapshot["folder"] = root
+        return stamp, snapshot
+    except SourceError:
+        raise
+    except Exception:
+        raise SourceError(
+            "Cannot load the folder index. Check permissions and republish the library."
+        ) from None
 
 
 def render_pdf(data, page_number, pixels, box=None):

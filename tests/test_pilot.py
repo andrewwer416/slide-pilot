@@ -23,6 +23,7 @@ import documents
 import engine
 import models
 import package_model
+import pipe
 import reports
 import slides
 
@@ -404,6 +405,52 @@ class Pilot(unittest.TestCase):
             documents.build(deck)
             self.assertIn("image", engine.search("Quartz")[0]["scores"])
         documents.build(deck)
+
+    def test_folder_streams_source_and_preserves_hybrid_rankings(self):
+        decks = self.root / "input"
+        decks.mkdir()
+        Image.new("RGB", (800, 400), "white").save(decks / "Quartz.pdf")
+        shutil.copyfile(decks / "Quartz.pdf", decks / "Archive.pdf")
+        read = Path.read_bytes
+
+        def guard(path):
+            self.assertNotIn(path.suffix, (".pptx", ".pdf"))
+            return read(path)
+
+        with (
+            patch.dict(os.environ, EMBED_STYLE="nim", IMAGE_EMBED="1"),
+            patch.object(Path, "read_bytes", guard),
+        ):
+            documents.build(decks, no_ocr=True)
+            folder = self.root / "project_library"
+            package_model.export_folder(
+                self.root, self.root / "project", "Project", "project"
+            )
+            self.assertEqual(len(list(folder.glob("*.pdf"))), 1)
+            library = package_model.read_library(folder)
+            self.assertTrue(library["vectors"])
+            self.assertTrue(all(v.itemsize == 4 for v in library["vectors"].values()))
+            self.assertIn("image_vector", library["slides"][0])
+            selected = pipe.select_rows(library, "topic", None, None, [1, 0], 2)
+            self.assertEqual(selected[0]["deck"], "Quartz.pdf")
+            self.assertIn("image", selected[0]["scores"])
+            before = (folder / "library.json").read_bytes()
+            with (
+                patch.object(
+                    package_model, "publish_pdf", side_effect=OSError("full disk")
+                ),
+                self.assertRaises(OSError),
+            ):
+                package_model.export_folder(
+                    self.root, self.root / "project", "Project", "project"
+                )
+            self.assertEqual((folder / "library.json").read_bytes(), before)
+        self.assertEqual(
+            selected,
+            pipe.select_rows(
+                package_model.snapshot(self.root), "topic", None, None, [1, 0], 2
+            ),
+        )
 
     def test_source_cache_deduplicates_pdf_and_reuses_all_embeddings(self):
         source = self.root / "documents"

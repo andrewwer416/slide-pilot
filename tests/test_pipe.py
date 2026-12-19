@@ -208,6 +208,7 @@ class StandalonePipe(unittest.TestCase):
                 "VISION_MAX_TOKENS",
                 "EMBED_MODEL",
                 "DOCUMENT_TOOLS",
+                "LIBRARY_DIR",
                 "RENDER_URL",
                 "RENDER_TOKEN",
                 "RENDER_CA",
@@ -276,7 +277,7 @@ class StandalonePipe(unittest.TestCase):
         self.assertNotIn("diagram", row)
         self.assertNotIn("boxes", row)
         code = (self.root / "demo.py").read_text()
-        self.assertIn("version: 3.0.0", code)
+        self.assertIn("version: 3.1.0", code)
         for legacy in [
             "zoom_slide",
             "AUTO_ZOOM",

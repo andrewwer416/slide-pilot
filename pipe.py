@@ -1,7 +1,7 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 3.0.0
+version: 3.1.0
 """
 
 import asyncio
@@ -24,6 +24,8 @@ from slide_core import (
     embedding_payload,
     embedding_vector,
     file_text,
+    folder_library,
+    folder_pdf,
     full_slide,
     get_file_outline,
     image_url,
@@ -42,10 +44,11 @@ from slide_core import (
     words,
 )
 
-# The packager binds the chat Pipe to one administrator-managed data Function.
+# The packager binds the chat Pipe to one folder ID or data Function.
 # SNAPSHOT is used only when refreshing a legacy all-in-one package.
 SNAPSHOT = ""
 DATA_ID = ""
+FOLDER_ID = ""
 
 
 @lru_cache(maxsize=1)
@@ -95,6 +98,19 @@ async def library_revision():
 
 
 async def load_library(owner):
+    if FOLDER_ID:
+        if owner.valves.RENDER_URL.strip():
+            raise SourceError(
+                "Clear RENDER_URL for a folder library. It uses local PDFium."
+            )
+        loaded = await asyncio.to_thread(
+            folder_library,
+            owner.valves.LIBRARY_DIR.strip(),
+            FOLDER_ID,
+            owner.library_cache,
+        )
+        owner.library_cache = loaded
+        return loaded[1]
     if not DATA_ID:
         return await asyncio.to_thread(library)
     from open_webui.models.functions import Functions
@@ -216,7 +232,7 @@ def source_image(snapshot, row, valves, pixels, region=None):
     source = row["source"]
     if source not in snapshot["sources"]:
         raise SourceError("Missing PDF source. Repackage the library.")
-    if valves.RENDER_URL.strip():
+    if not FOLDER_ID and valves.RENDER_URL.strip():
         data = remote_request(
             valves,
             "/render",
@@ -234,14 +250,30 @@ def source_image(snapshot, row, valves, pixels, region=None):
         except Exception:
             raise SourceError("The renderer returned an invalid image.") from None
     else:
-        pdf = base64.b64decode(snapshot["sources"][source], validate=True)
-        if hashlib.sha256(pdf).hexdigest() != source:
-            raise SourceError("The PDF source has changed. Repackage the library.")
+        if FOLDER_ID:
+            pdf = folder_pdf(snapshot, source)
+        else:
+            pdf = base64.b64decode(snapshot["sources"][source], validate=True)
+            if hashlib.sha256(pdf).hexdigest() != source:
+                raise SourceError("The PDF source has changed. Repackage the library.")
         with render_pdf(pdf, row["page"], pixels, region) as image:
             out = io.BytesIO()
             image.save(out, "PNG")
             data = out.getvalue()
     return "data:image/png;base64," + base64.b64encode(data).decode()
+
+
+def check_folder(snapshot):
+    for digest in snapshot["sources"]:
+        with folder_pdf(snapshot, digest).open("rb") as pdf:
+            if not pdf.read(1):
+                raise SourceError("Empty PDF. Republish the library.")
+    first = snapshot["slides"][0]
+    with render_pdf(folder_pdf(snapshot, first["source"]), first["page"], 512):
+        return (
+            f"Library OK. Slides {len(snapshot['slides'])}, source PDFs {len(snapshot['sources'])}. "
+            "All sources opened and the first page rendered locally."
+        )
 
 
 def last_question(body):
@@ -1853,6 +1885,10 @@ class Pipe:
             default="",
             description="Optional registered Nemotron 3.5 Rerank model ID. Sends up to 25 candidates to /classify and keeps five. Blank disables reranking.",
         )
+        LIBRARY_DIR: str = Field(
+            default="",
+            description="Folder packages only. Absolute path to the private library inside the WebUI backend.",
+        )
         RENDER_URL: str = Field(
             default="",
             description="Optional HTTPS base of the private PDF renderer. Blank uses local PDFium.",
@@ -1925,7 +1961,18 @@ class Pipe:
                 return await asyncio.to_thread(check_renderer, self.valves)
             except SourceError as exc:
                 return str(exc)
-        if not SNAPSHOT and not DATA_ID:
+        if question.casefold() == "check library":
+            if __user__["role"] != "admin":
+                return "Access denied. Only an approved administrator can check the library."
+            if not FOLDER_ID:
+                return "Check library requires a Pipe built with --folder."
+            try:
+                return await asyncio.to_thread(check_folder, await load_library(self))
+            except SourceError as exc:
+                return str(exc)
+            except OSError:
+                return "Cannot open a library PDF. Check file permissions."
+        if not SNAPSHOT and not DATA_ID and not FOLDER_ID:
             return "Import the packaged Slide Pilot Function with its slide library."
         async with Elapsed(__event_emitter__) as timer:
             return await self._answer(body, question, __user__, __request__, timer)

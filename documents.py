@@ -33,6 +33,21 @@ def write_json(path, obj):
     atomic(path, json.dumps(obj, ensure_ascii=False, allow_nan=False).encode())
 
 
+def file_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def copy_pdf(source, staged):
+    """Stream into a private staging location on the destination filesystem."""
+    with source.open("rb") as infile, staged.open("xb") as outfile:
+        os.fchmod(outfile.fileno(), 0o600)
+        shutil.copyfileobj(infile, outfile, length=1024 * 1024)
+
+
 def slide_title(root):
     """Read designated PowerPoint title placeholders, excluding hidden shapes."""
     for shape in root.findall(".//{*}sp"):
@@ -108,7 +123,7 @@ def export(source, tmp, numbers=None):
         ],
         check=False,
         capture_output=True,
-        timeout=180,
+        timeout=int(os.getenv("PPTX_TIMEOUT_SECONDS", "1800")),
     )
     if result.returncode or not dest.with_suffix(".pdf").exists():
         raise RuntimeError(
@@ -179,7 +194,7 @@ def ocr(path, lang):
 
 def pages(source, lang, numbers=None):
     """Keep one PDF per revision. OCR uses a temporary raster in a private folder."""
-    revision = hashlib.sha256(source.read_bytes()).hexdigest()
+    revision = file_digest(source)
     key = models.digest(
         [
             "render-v2",
@@ -195,15 +210,20 @@ def pages(source, lang, numbers=None):
     if index.exists() and saved.exists():
         return json.loads(index.read_bytes())
     items = []
-    with tempfile.TemporaryDirectory() as t:
+    folder.mkdir(parents=True, exist_ok=True)
+    with (
+        tempfile.TemporaryDirectory() as t,
+        tempfile.TemporaryDirectory(dir=folder) as staging,
+    ):
         tmp = Path(t).resolve()
         pdf, numbers = export(source, tmp, numbers)
-        data = pdf.read_bytes()
-        if hashlib.sha256(source.read_bytes()).hexdigest() != revision:
+        staged = Path(staging) / "source.pdf"
+        copy_pdf(pdf, staged)
+        if file_digest(staged if pdf == source else source) != revision:
             raise ValueError(
                 "File changed during conversion. Wait for the copy to finish and retry."
             )
-        with pdfium.PdfDocument(data) as doc:
+        with pdfium.PdfDocument(staged) as doc:
             if numbers is None:
                 numbers = list(range(1, len(doc) + 1))
             if not numbers or len(doc) != len(numbers):
@@ -220,7 +240,7 @@ def pages(source, lang, numbers=None):
                 labels = []
                 if lang:
                     path = tmp / "ocr.png"
-                    with render_pdf(data, i + 1, 2400) as im:
+                    with render_pdf(staged, i + 1, 2400) as im:
                         im.save(path)
                     labels = ocr(path, lang)
                 items.append(
@@ -235,7 +255,7 @@ def pages(source, lang, numbers=None):
                         "vector_key": f"renders/{key}/{n}.png",
                     }
                 )
-        atomic(saved, data)
+        staged.replace(saved)
     write_json(index, items)
     return items
 

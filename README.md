@@ -1,15 +1,62 @@
-# Slide Pilot 3.0 for Open WebUI
+# Slide Pilot 3.1 for Open WebUI
 
 Slide Pilot exposes one chat model. Inkling reads the selected text first and calls `render_slide_region` when it needs visual evidence. An ordinary title lookup can finish without rendering a single image. Search still uses Nemotron text and image embeddings when enabled.
 
-Two Open WebUI Functions separate updates to the model from updates to your library.
+Choose **[folder mode](#large-libraries-on-the-webui-host)** when WebUI can read a private folder and has local PDFium. Only the small chat Pipe goes through the browser. For smaller libraries, the [two-Function workflow](#two-function-installation) keeps the library in a disabled Data Function.
 
-| Function | Contents | What to do |
-|---|---|---|
-| Slide Pilot Vision | Chat Pipe, retrieval logic and private model tools | Enable only for approved users. Replace this small Function for code updates. |
-| Slide Pilot Vision Data | Visible page map, titles, text, OCR, optional embeddings and one PDF per distinct source | Import as a Filter. **Leave it disabled and non-global.** Replace it when the data or indexing settings change. |
+Both modes export PowerPoints to PDF during packaging and retain input PDFs as provided. Each visible slide maps to its original slide number and a PDF page. The PDF preserves the drawing used to generate new pixels. Embeddings alone cannot reconstruct a slide. OCR and image embeddings use temporary pixels. No per-slide rasters are retained in new packages.
 
-A PowerPoint is exported to PDF during packaging. An input PDF is retained as provided. The PDF preserves the page drawing used to generate new pixels. Embeddings alone cannot reconstruct a slide. New packages contain no saved per-slide thumbnails or full-page rasters. OCR uses temporary files and image embeddings use temporary pixels. Old caches from previous versions remain on the packaging machine.
+## Large libraries on the WebUI host
+
+Use this mode if `Check renderer` already returned **Local PDF renderer OK**. Otherwise [check the server](#check-the-actual-webui-server-first) first. You need the existing Slide Pilot packaging image, Python 3.9+ on the host and permission to run Docker or Podman against the WebUI container. No additional service, port or WebUI image rebuild is required.
+
+### 1. Check the existing mounts
+
+Run these commands on the **WebUI host** in your upgraded Slide Pilot project. Substitute your container name and existing Pipe ID throughout. For Podman use `podman ps` and `export ENGINE=podman`.
+
+```sh
+docker ps --format '{{.Names}}'
+python3 webui_library.py open-webui slide_pilot_vision
+```
+
+This check is read-only. It lists container mount destinations, looks for a bind mount covering the prepared folder and checks the index and PDF permissions if available. A host path works in the Pipe only when visible at the configured path **inside the backend**. A volume may be available even if no bind mount covers the project.
+
+### 2. Build the folder on the host
+
+Keep your working Dockerfile, packaging image, scripts, certificates and embedding settings. Put approved decks in `decks/` and wait for copies to finish. Keep the same ID to reuse compatible cached OCR and embeddings. For a first test without any provider calls, substitute `--sample --folder --id slide_pilot_demo` and use the demo ID in every command.
+
+```sh
+sh package.sh --hybrid --folder --id slide_pilot_vision --name "Slide Pilot Vision"
+python3 webui_library.py open-webui slide_pilot_vision
+```
+
+This creates `data/packages/slide_pilot_vision_library/` with a compact `library.json` containing titles, text, OCR, page mappings and optional float32 embeddings. Each distinct PDF is stored beside it by content hash. The packager hard-links the cached PDF when possible and streams a copy otherwise. The Pipe does not contain any slide data. Ignore any old `_data.py` or `_data.json` files. Folder mode never opens that Function.
+
+### 3. Choose the storage path
+
+- **The check prints `LIBRARY_DIR`**. Use that exact value if the folder is private and intended for WebUI. No copy is needed. Prefer read-only access for the WebUI process. Only trusted administrators should have write access.
+- **No direct access, but an existing private writable data mount**. Use the following command only if the helper lists `/app/backend/data` as writable and your administrator approves storing the library there. Otherwise substitute the appropriate private mount destination. Avoid uploads, web assets and user-writable locations.
+
+```sh
+python3 webui_library.py open-webui slide_pilot_vision --copy-to /app/backend/data
+```
+
+The explicit copy runs through the selected local container engine and writes only to a dedicated `slide-pilot/slide_pilot_vision_library/` subdirectory. It uses the container's configured account, streams new PDFs, checks each transferred PDF against its hash and replaces the index last. It skips files already present with the expected hash name and size. Use the printed `LIBRARY_DIR`. This requires disk space for a second copy of the prepared library. It leaves the WebUI image, database and startup settings alone.
+
+If neither path is available, the container owner can mount **only the prepared folder** into WebUI read-only, for example `/absolute/host/path/slide_pilot_vision_library:/mnt/slide-pilot:ro`. Mount the directory so atomic index replacements remain visible. Apply the change through the existing deployment process and set `LIBRARY_DIR` to `/mnt/slide-pilot`. Ensure the backend account can traverse the directory and read the files. Check SELinux policy on RHEL if permissions fail. Keep the project, `.env`, certificates and other audiences' libraries private.
+
+### 4. Install the small Pipe once
+
+1. In **Admin Panel → Functions**, back up your existing Pipe privately and replace its code with `data/packages/slide_pilot_vision.py`. For a fresh installation import only `data/packages/slide_pilot_vision.json`. Keep the old Data Function disabled if present.
+2. In the Pipe's administrator **Valves**, set `LIBRARY_DIR` to the printed container path and leave `RENDER_URL` blank. Retain your `VISION_MODEL`, `EMBED_MODEL`, optional `RERANK_MODEL` and `ALLOWED_USERS`. Confirm [private model access](#keep-the-slides-private) before enabling chat.
+3. As an approved administrator, send `Check library`. It opens every referenced PDF and renders one small page locally without calling a model. Then try `List decks`, `Search: <slide title>` and a pinned diagram question. Search uses the cached text and vector index. Only visual reads open the selected PDF during ordinary chat.
+
+### Updates and large-file limits
+
+- **Changed decks**. Run the same `--folder` command again. Repeat `--copy-to` only if using a volume copy. The next chat loads the new index. No Function edit or restart is needed. Stop after a failed build and resolve the error before copying.
+- **Code changes only**. Run `sh package.sh --code-only --folder --id slide_pilot_vision --name "Slide Pilot Vision"` and replace the Pipe's Python. Always include `--folder` for this mode.
+- **Storage**. Old PDF revisions are retained for in-flight reads. The active index alone determines which pages the model can request. Protect and account for retired files, caches and backups. Use a separate ID and private folder for each audience. Never edit hard-linked PDFs in place.
+- **Resources**. Index memory grows with slide count and vector dimensions. Folder mode avoids decoding the entire PDF collection into WebUI memory. LibreOffice still needs space for the input, export and temporary work, and a complex page can require substantial RAM. The default conversion timeout is 1,800 seconds per deck. For hybrid builds, `PPTX_TIMEOUT_SECONDS` in `.env` overrides it. If conversion fails, supply an approved PDF export instead.
 
 ## Check the actual WebUI server first
 
@@ -19,7 +66,11 @@ A PowerPoint is exported to PDF during packaging. An input PDF is retained as pr
 
 The local test passed on the full Open WebUI image available during development and reported unavailable on v0.13.4-slim. Whether PDFium is installed depends on your server image.
 
-## Upgrade from 2.x
+## Two-Function installation
+
+The default package stores the source PDFs and index in a disabled Data Filter. This workflow is intended for smaller collections. Use the [folder workflow](#large-libraries-on-the-webui-host) above to avoid uploading data through the browser.
+
+### Upgrading from 2.x
 
 Keep your working Dockerfile, image, `pilot.sh`, local configuration and certificates. Back up the current Function privately. Copy the updated project files into your project, keep the original approved presentations in `decks/` and run the original packaging command with the same ID.
 
@@ -39,7 +90,7 @@ For **library updates**, rerun the hybrid packaging command. Replace only the ex
 
 ## Separate renderer
 
-This optional service uses the existing Slide Pilot image on the preparation machine. It loads one trusted `_data.py` file by parsing its data literal. It receives only a source fingerprint, page number, resolution and optional rectangle. The Pipe sends no query, filename, model key or PDF to the renderer. It checks TLS and refuses redirects.
+For two-Function installations only. This optional service uses the existing Slide Pilot image on the preparation machine. It loads one trusted `_data.py` file by parsing its data literal. It receives only a source fingerprint, page number, resolution and optional rectangle. The Pipe sends no query, filename, model key or PDF to the renderer. It checks TLS and refuses redirects.
 
 1. Put a certificate chain for the renderer's internal hostname at `certs/renderer.crt` and its matching private key at `certs/renderer.key` on the packaging machine. Use files readable by the account running the container. Keep the key there.
 2. Start the service with the same ID. Bind the interface reachable by WebUI and restrict ingress to the WebUI backend. The default is loopback on port 8443. Replace the example IP with the renderer host's private interface address.
@@ -150,11 +201,13 @@ sh package.sh --extract data/packages/slide_pilot_vision_data.py --deck "YourDec
 
 - **Both controls matter.** Open WebUI manages visibility and access to the model. The Pipe checks the signed-in account supplied by Open WebUI on every call, including `List decks`. An empty allowlist denies everyone, including admins using chat. No wildcard, group name or display name is accepted by the Pipe. If sharing with a group, list each approved member in the Valve too. Update both controls when membership changes.
 - Verify with a regular approved account and a separate unapproved account. The latter should have no access to the model. If accidentally granted model access, it should still receive **Access denied** from the Pipe. To suspend all Pipe responses, clear `ALLOWED_USERS` and save.
-- **Trust the server administrators.** Anyone who can read Function code, history, exports or server backups can recover slide contents. Compression provides no encryption. Open WebUI can expose Function names and descriptions to other signed-in users, so avoid sensitive identifiers in those fields. Protect the JSON, generated Python, local cache and chat history as carefully as the original decks. Revocation cannot recall copied answers. Avoid sharing chats outside the audience.
-- Every approved user can query **every slide in the package**. The Data Function contains complete PDF files, which can include metadata and attachments. Use approved, sanitized sources. For another audience, put only their approved decks in `decks/`, choose a separate ID and display name, and repeat the access setup. A different ID alone does not filter the files.
+- **Trust the server administrators.** Anyone who can read the library folder, Data Function, previous data exports or server backups can recover slide contents. Compression provides no encryption. Open WebUI can expose Function names and descriptions to other signed-in users, so avoid sensitive identifiers in those fields. Protect the JSON, generated Python, local cache and chat history as carefully as the original decks. Revocation cannot recall copied answers. Avoid sharing chats outside the audience.
+- Every approved user can query **every slide in the package**. The library folder or Data Function contains complete PDF files, which can include metadata and attachments. Use approved, sanitized sources. For another audience, put only their approved decks in `decks/`, choose a separate ID and display name, and repeat the access setup. A different ID alone does not filter the files.
 - The Pipe has no direct telemetry client. The reader receives the question, selected filenames, titles, text and OCR excerpts and any requested images. Hybrid search sends the search question to the embedding provider. Optional reranking sends the question and up to 8,000 characters of title and extracted text per candidate, including OCR. Verify that these providers, server logging, plugins, chat sharing, telemetry settings and outbound network controls meet your site's requirements. Importing the Function does not change server-wide settings.
 
 ## Package your own PowerPoints and PDFs
+
+The commands below create two Functions. For a large collection on the WebUI host, follow [folder mode](#large-libraries-on-the-webui-host) instead.
 
 On the preparation machine, keep your working Dockerfile, `pilot.sh` and local image. The `package.sh` script mounts the current Python files into the existing image. Set `SLIDE_PILOT_IMAGE` in your shell if its tag differs from `localhost/slide-pilot:latest`. Set `ENGINE=podman` if needed. See [build instructions](BUILD.md) for a fresh image, RHEL 9, a private redhat.repo and pip certificates.
 
@@ -231,4 +284,4 @@ sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"
 
 ## Deployment limits
 
-The Pipe uses the last user message. Ranking combines phrase and title matches, BM25, identifiers and optional vector channels. The small chat Function includes [pipe.py](pipe.py) and [slide_core.py](slide_core.py). The Data Function holds a compressed library, which is decoded in server memory. Large libraries may hit browser, proxy, database or memory limits. Start small. A citation identifies a source selected for the request. Verify consequential answers against the original presentation.
+The Pipe uses the last user message. Ranking combines phrase and title matches, BM25, identifiers and optional vector channels. The small chat Function includes [pipe.py](pipe.py) and [slide_core.py](slide_core.py). In two-Function mode the Data Function holds a compressed library, which is decoded in server memory. Large uploads may hit browser, proxy, database or memory limits. Folder mode keeps source PDFs on disk. A citation identifies a source selected for the request. Verify consequential answers against the original presentation.

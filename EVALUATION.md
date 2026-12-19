@@ -30,6 +30,8 @@ Which diagrams contain both Quartz and Archive?,flows.pptx,2|3
 python3 package_model.py --evaluate dist/slide_pilot_demo_data.json --cases cases.csv
 ```
 
+In folder mode, supply the generated directory as the package argument, for example `data/packages/slide_pilot_vision_library`. The same directory works with `sh package.sh --extract`.
+
 The command reports how many questions have **all** required slides in the first one, three and five results. It runs the keyword and identifier baseline entirely offline using SQLite FTS5. It never reads gateway credentials, calls either model or prints private questions. It does not measure Nemotron. For live hybrid ranking, send `Search: <question>` for each case, record the actual positions, then compare the top-three coverage with the offline results. If a package contains image vectors, the report shows the image rank separately from the text rank.
 
 Test three stages independently. First, compare coverage on unpinned search. Second, score a pinned whole-slide read against the known answer. Third, score an unpinned High answer and verify that the cited evidence actually supports it. Include answerable lookalikes and questions with no answer. Track false answers alongside abstentions. Keep separate held-out decks for final evaluation.

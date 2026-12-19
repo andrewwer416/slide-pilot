@@ -1,11 +1,13 @@
-"""Build a small chat Pipe and a separate, inactive Open WebUI data Function."""
+"""Build a small chat Pipe and a folder or inactive Open WebUI data Function."""
 
 import argparse
 import base64
 import csv
 import hashlib
 import json
+import os
 import re
+import struct
 import tempfile
 import zipfile
 import zlib
@@ -14,14 +16,36 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
-def snapshot(root):
+def publish_pdf(source, folder):
+    import documents
+
+    digest = documents.file_digest(source)
+    target = folder / (digest + ".pdf")
+    if target.is_symlink():
+        raise ValueError("Unexpected symlink in the library folder.")
+    if target.exists() and (
+        target.samefile(source) or documents.file_digest(target) == digest
+    ):
+        return digest
+    try:
+        os.link(source, target)
+    except OSError:
+        # Some shared filesystems don't support hard links.
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            staged = Path(tmp) / "source.pdf"
+            documents.copy_pdf(source, staged)
+            staged.replace(target)
+    return digest
+
+
+def snapshot(root, folder=None):
     index = json.loads((root / "index.json").read_bytes())
     config = index.get("config") or {}
     result = {
         "style": config.get("style"),
         "dimensions": 0,
         "slides": [],
-        "format": "pdf-v1",
+        "format": "pdf-folder-v1" if folder else "pdf-v1",
         "sources": {},
         "vectors": {},
     }
@@ -32,10 +56,14 @@ def snapshot(root):
             item["title"] = row["title"]
         path = row["path"]
         if path not in stored:
-            pdf = (root / path).read_bytes()
-            digest = hashlib.sha256(pdf).hexdigest()
-            if digest not in result["sources"]:
-                result["sources"][digest] = base64.b64encode(pdf).decode()
+            if folder:
+                digest = publish_pdf(root / path, folder)
+                result["sources"][digest] = (root / path).stat().st_size
+            else:
+                pdf = (root / path).read_bytes()
+                digest = hashlib.sha256(pdf).hexdigest()
+                if digest not in result["sources"]:
+                    result["sources"][digest] = base64.b64encode(pdf).decode()
             stored[path] = digest
         item.update(source=stored[path], page=row["page"])
         if config:
@@ -45,20 +73,26 @@ def snapshot(root):
             for key in item["vectors"] + (
                 [row["image_vector"]] if "image_vector" in row else []
             ):
+                if key in result["vectors"]:
+                    continue
                 vector = json.loads((root / "vectors" / (key + ".json")).read_bytes())
                 if result["dimensions"] not in (0, len(vector)):
                     raise ValueError(
                         "Mixed embedding dimensions. Reindex with one model."
                     )
                 result["dimensions"] = len(vector)
-                result["vectors"][key] = vector
+                result["vectors"][key] = (
+                    base64.b64encode(struct.pack(f"<{len(vector)}f", *vector)).decode()
+                    if folder
+                    else vector
+                )
         result["slides"].append(item)
     if not result["slides"]:
         raise ValueError("No slides to package.")
     return result
 
 
-def function_code(data="", data_id=""):
+def function_code(data="", data_id="", folder_id=""):
     template = (HERE / "pipe.py").read_text()
     # Inline the shared, reviewed Python source. Deck contents only enter a base64 literal.
     start = template.index("from slide_core import")
@@ -73,6 +107,7 @@ def function_code(data="", data_id=""):
         raise ValueError("Missing snapshot placeholder")
     code = code.replace('SNAPSHOT = ""', f'SNAPSHOT = "{data}"')
     code = code.replace('DATA_ID = ""', "DATA_ID = " + json.dumps(data_id))
+    code = code.replace('FOLDER_ID = ""', "FOLDER_ID = " + json.dumps(folder_id))
     compile(code, "slide_pilot.py", "exec")
     return code
 
@@ -121,6 +156,12 @@ def snapshot_literal(source, *, legacy_only=False):
 
 
 def read_library(source):
+    if source.is_dir():
+        from slide_core import folder_library
+
+        return folder_library(source.absolute(), source.name.removesuffix("_library"))[
+            1
+        ]
     raw = base64.b64decode(snapshot_literal(source), validate=True)
     return json.loads(zlib.decompress(raw))
 
@@ -135,11 +176,15 @@ def extract_slide(source, deck, slide):
     ]
     if len(matches) != 1:
         raise ValueError("Select an exact deck filename and one visible slide number.")
-    if library.get("format") == "pdf-v1":
-        from slide_core import render_pdf
+    if library.get("format") in ("pdf-v1", "pdf-folder-v1"):
+        from slide_core import folder_pdf, render_pdf
 
         row = matches[0]
-        raw = base64.b64decode(library["sources"][row["source"]], validate=True)
+        raw = (
+            folder_pdf(library, row["source"])
+            if library["format"] == "pdf-folder-v1"
+            else base64.b64decode(library["sources"][row["source"]], validate=True)
+        )
         with (
             render_pdf(raw, row["page"], 2400) as im,
             tempfile.NamedTemporaryFile(
@@ -245,6 +290,23 @@ def write_function(target, name, identifier, code, kind="pipe"):
     )
 
 
+def export_folder(root, target, name, identifier):
+    import documents
+
+    folder = target.with_name(identifier + "_library")
+    if folder.is_symlink():
+        raise ValueError("Use a real library directory.")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    library = snapshot(root, folder)
+    library["id"] = identifier
+    # Publish last. Old indexes and in-flight reads still point at immutable PDFs.
+    documents.write_json(folder / "library.json", library)
+    write_function(target, name, identifier, function_code(folder_id=identifier))
+    print(
+        f"Published {folder.name}/. Install only the {identifier} Pipe and set LIBRARY_DIR to the folder inside WebUI. No data Function needed."
+    )
+
+
 def export(root, target, name, identifier):
     payload = json.dumps(
         snapshot(root), separators=(",", ":"), allow_nan=False
@@ -270,9 +332,14 @@ def main():
         "--sample", action="store_true", help="Use only the bundled synthetic decks"
     )
     parser.add_argument(
+        "--folder",
+        action="store_true",
+        help="Publish a private PDF folder and compact index instead of a Data Function.",
+    )
+    parser.add_argument(
         "--code-only",
         action="store_true",
-        help="Write only the small Pipe for an existing data Function. Use the original --id.",
+        help="Write only the small Pipe. Use the original --id and include --folder for folder libraries.",
     )
     parser.add_argument(
         "--hybrid",
@@ -291,7 +358,7 @@ def main():
     parser.add_argument(
         "--extract",
         type=Path,
-        help="Render one slide from a _data.py or _data.json library for a direct chat comparison.",
+        help="Render one slide from a library folder, _data.py or _data.json.",
     )
     parser.add_argument(
         "--deck", help="Exact filename for --extract, including the extension."
@@ -302,7 +369,7 @@ def main():
     parser.add_argument(
         "--evaluate",
         type=Path,
-        help="Measure offline keyword search against a packaged .py or .json.",
+        help="Measure offline keyword search against a library folder or packaged .py or .json.",
     )
     parser.add_argument(
         "--cases",
@@ -310,6 +377,8 @@ def main():
         help="CSV with question, expected_deck and expected_slides.",
     )
     args = parser.parse_args()
+    if args.folder and (args.refresh or args.evaluate or args.extract):
+        parser.error("Use --folder when building the library or updating its Pipe.")
     if args.code_only and (
         args.hybrid or args.evaluate or args.extract or args.refresh
     ):
@@ -374,7 +443,9 @@ def main():
             root / identifier,
             args.name or "Slide Pilot",
             identifier,
-            function_code("", identifier + "_data"),
+            function_code(folder_id=identifier)
+            if args.folder
+            else function_code("", identifier + "_data"),
         )
         return
     # Each audience has its own index, including during simultaneous builds.
@@ -387,7 +458,8 @@ def main():
         if files != {"flows.pptx", "routing.pptx"}:
             parser.error("Keep only the two supplied sample decks in examples/.")
     documents.build(source, lexical=not args.hybrid)
-    export(
+    publish = export_folder if args.folder else export
+    publish(
         documents.DATA,
         root / identifier,
         args.name or ("Slide Pilot Demo" if args.sample else "Slide Pilot"),

@@ -55,8 +55,13 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
         )
         self.modules.start()
         self.addCleanup(self.modules.stop)
+        self.configure("model")
+        self.who = {"id": "ok", "role": "user"}
+        self.q = "In File.pdf page 1, what color is the upper left?"
+
+    def configure(self, identifier):
         spec = importlib.util.spec_from_file_location(
-            "test_model", self.root / "model.py"
+            "test_model", self.root / (identifier + ".py")
         )
         self.m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.m)
@@ -65,8 +70,13 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
         self.reader.valves = self.reader.Valves(
             ALLOWED_USERS="ok", VISION_MODEL="vision"
         )
-        self.who = {"id": "ok", "role": "user"}
-        self.q = "In File.pdf page 1, what color is the upper left?"
+
+    def folder(self):
+        package_model.export_folder(self.root, self.root / "local", "Local", "local")
+        self.configure("local")
+        path = self.root / "local_library"
+        self.reader.valves.LIBRARY_DIR = str(path)
+        return path
 
     async def ask(self, q=None):
         return await self.reader.pipe(
@@ -104,6 +114,97 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
                 }
             ]
         }
+
+    async def test_folder_does_not_upload_or_read_whole_pdfs(self):
+        read = Path.read_bytes
+
+        def guard(path):
+            self.assertNotEqual(path.suffix, ".pdf")
+            return read(path)
+
+        with patch.object(Path, "read_bytes", guard):
+            folder = self.folder()
+            self.assertFalse((self.root / "local_data.json").exists())
+            self.assertNotIn("File.pdf", (self.root / "local.py").read_text())
+            self.assertEqual(
+                (self.root / "local.py").read_text(),
+                package_model.function_code(folder_id="local"),
+            )
+            self.assertEqual(self.m.DATA_ID, "")
+            self.assertLess((folder / "library.json").stat().st_size, 1024)
+            self.assertIn("File.pdf", await self.ask("List decks"))
+            self.assertIn("Ranked candidates", await self.ask("Search: File"))
+            self.provider.assert_not_awaited()
+            self.provider.side_effect = [
+                self.tool({"region": [0, 0, 0.25, 0.25], "resolution": 1600}),
+                self.reply("Red [S1]."),
+            ]
+            with patch.object(self.m, "render_pdf", wraps=self.m.render_pdf) as render:
+                self.assertIn("Red [S1]", await self.ask())
+                self.assertEqual(render.call_count, 2)
+                for call in render.call_args_list:
+                    self.assertEqual(call.args[0], next(folder.glob("*.pdf")))
+            self.assertNotIn(str(folder), str(self.provider.await_args_list))
+            self.fetch.assert_not_awaited()
+            png = package_model.extract_slide(folder, "File.pdf", 1)
+            with Image.open(png) as image:
+                self.assertEqual(image.size, (2400, 1200))
+
+    async def test_folder_checks_access_and_never_falls_back_to_another_library(self):
+        self.folder()
+        self.who["id"] = "blocked"
+        with patch.object(self.m, "folder_library") as load:
+            self.assertIn("Access denied", await self.ask("List decks"))
+            self.assertIn("Access denied", await self.ask("Check library"))
+            load.assert_not_called()
+        self.who["id"] = "ok"
+        self.assertIn("Access denied", await self.ask("Check library"))
+        self.who["role"] = "admin"
+        self.assertIn("Library OK", await self.ask("Check library"))
+        self.reader.valves.RENDER_URL = "https://unused"
+        self.assertIn("Clear RENDER_URL", await self.ask("List decks"))
+        self.reader.valves.RENDER_URL = ""
+        for path in ("", "relative", str(self.root / "missing")):
+            self.reader.valves.LIBRARY_DIR = path
+            result = await self.ask("List decks")
+            self.assertIn("LIBRARY_DIR", result)
+            self.assertNotIn(str(self.root), result)
+        self.fetch.assert_not_awaited()
+        self.provider.assert_not_awaited()
+
+    async def test_folder_reload_checks_revision_id_paths_and_deleted_index(self):
+        folder = self.folder()
+        path = folder / "library.json"
+        index = json.loads(path.read_bytes())
+        self.assertIn("File.pdf", await self.ask("List decks"))
+        with patch.object(
+            Path, "read_bytes", side_effect=AssertionError("index reread")
+        ):
+            self.assertIn("File.pdf", await self.ask("List decks"))
+        index["slides"][0]["deck"] = "Updated.pdf"
+        documents.write_json(path, index)
+        self.assertIn("Updated.pdf", await self.ask("List decks"))
+        documents.write_json(path, dict(index, id="wrong"))
+        self.assertIn("Wrong library", await self.ask("List decks"))
+        documents.write_json(path, dict(index, sources={"../other": 1}))
+        self.assertIn("Cannot load", await self.ask("List decks"))
+        path.unlink()
+        self.assertIn("Cannot read", await self.ask("List decks"))
+        path.symlink_to(self.root / "index.json")
+        self.assertIn("Cannot read", await self.ask("List decks"))
+        self.fetch.assert_not_awaited()
+
+    async def test_folder_rejects_incomplete_or_symlinked_pdf(self):
+        folder = self.folder()
+        self.who["role"] = "admin"
+        file = next(folder.glob("*.pdf"))
+        file.unlink()
+        file.symlink_to(self.root / "decks" / "File.pdf")
+        self.assertIn("Cannot read", await self.ask("Check library"))
+        file.unlink()
+        file.write_bytes(b"x")
+        self.assertIn("Incomplete", await self.ask("Check library"))
+        self.assertIn("File.pdf", await self.ask("List decks"))
 
     async def test_split_no_source_or_pixels_in_pipe_and_no_snapshot_execution(self):
         self.assertEqual(self.data.type, "filter")
