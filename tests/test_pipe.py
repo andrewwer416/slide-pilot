@@ -171,8 +171,11 @@ class StandalonePipe(unittest.TestCase):
             AUTO_ZOOM=True,
             NATIVE_TOOLS=False,
         )
-        self.assertTrue(model.valves.SINGLE_IMAGE)
-        self.assertEqual(model.valves.VISION_TIMEOUT_SECONDS, 60)
+        self.assertFalse(model.valves.SINGLE_IMAGE)
+        self.assertEqual(model.valves.VISION_TIMEOUT_SECONDS, 30)
+        self.assertEqual(model.valves.MAX_ZOOMS, 10)
+        self.assertEqual(model.valves.TOP_SLIDES, 2)
+        self.assertEqual(module.Pipe.Valves().TOP_SLIDES, 1)
         self.assertFalse(hasattr(model.valves, "SOURCE_ID"))
         self.assertEqual(model.valves.VISION_MAX_TOKENS, 131072)
         self.assertFalse(model.valves.NATIVE_TOOLS)
@@ -181,10 +184,10 @@ class StandalonePipe(unittest.TestCase):
         self.assertIn("Access denied", asyncio.run(model.pipe(body, self.admin)))
         out, requests, embeds = self.ask_with_responses(
             ["Archive [S1]"],
-            "Zoom: In Quarterly.pptx slide 3, read Archive",
+            "In Quarterly.pptx slide 3, read Archive",
             single=None,
         )
-        self.assertIn("Single crop", out)
+        self.assertIn("Archive [S1]", out)
         self.assertEqual(
             (len(requests), len(self.pictures(requests[0])), embeds), (1, 1, 0)
         )
@@ -297,6 +300,7 @@ class StandalonePipe(unittest.TestCase):
         max_tokens=None,
         low_reasoning=False,
         single=False,
+        max_zooms=None,
     ):
         # Hostile, unsupported or stale extraction data must never affect the
         # model, the first view, or user-visible fallback text.
@@ -313,7 +317,10 @@ class StandalonePipe(unittest.TestCase):
         model.valves.LOW_REASONING = low_reasoning
         if single is not None:
             model.valves.SINGLE_IMAGE = single
+        if max_zooms is not None:
+            model.valves.MAX_ZOOMS = max_zooms
         if two:
+            model.valves.TOP_SLIDES = 2
             rows = module.library()["slides"]
             rows.append(dict(rows[0], slide=7))
         users = SimpleNamespace(
@@ -400,6 +407,7 @@ class StandalonePipe(unittest.TestCase):
             ],
             two=True,
             emitter=events,
+            max_zooms=2,
         )
         self.assertEqual(embeds, 1)
         self.assertIn("[S2] Quarterly.pptx · slide 7", result)
@@ -440,6 +448,126 @@ class StandalonePipe(unittest.TestCase):
                 (im.size, im.tobytes()), (expected.size, expected.tobytes())
             )
 
+    def test_ten_zooms_share_one_search_and_keep_bounded_image_context(self):
+        for native in (True, False):
+            replies = []
+            for n in range(10):
+                box = [4 * n, 10, 4 * n + 45, 90]
+                replies.append(
+                    self.zoom(box=box, ident=f"call_{n}")
+                    if native
+                    else json.dumps({"tool": "zoom_slide", "view": "S1", "box": box})
+                )
+            emitter = AsyncMock()
+            out, calls, searches = self.ask_with_responses(
+                replies + ["Archive [S1]"], native=native, emitter=emitter
+            )
+            self.assertIn("Archive [S1]", out)
+            self.assertEqual((searches, len(calls)), (1, 11))
+            self.assertEqual([len(self.pictures(c)) for c in calls], [1] + [2] * 10)
+            self.assertTrue(
+                all(self.pictures(c)[0] == self.pictures(calls[0])[0] for c in calls)
+            )
+            self.assertIn("Zoom 10 of 10", str(emitter.await_args_list))
+            self.assertIn("Z10 from [S1]", str(calls[-1]))
+            self.assertNotIn("Z1 from [S1]", str(calls[-1]))
+            self.assertNotIn("tools", calls[-1])
+            self.assertNotIn("JSON object", str(calls[-1]))
+            self.assertIn("final inspection", str(calls[-1]))
+        out, calls, _ = self.ask_with_responses(replies + [replies[0]], native=False)
+        self.assertEqual(len(calls), 11)
+        self.assertIn("unavailable zoom", out)
+
+    def test_cutoff_after_zoom_widens_from_original_without_guessing(self):
+        pattern = Image.frombytes(
+            "RGB", (180, 90), bytes(i % 251 for i in range(180 * 90 * 3))
+        )
+        pattern.save(self.root / "slide.png")
+        for single in (True, False):
+            clipped = (
+                "UNSUPPORTED. The destination is cut off at the edge of the zoom. [S1]"
+            )
+            out, calls, searches = self.ask_with_responses(
+                [self.zoom(box=[40, 40, 60, 60]), clipped, "Archive [S1]"],
+                "In Quarterly.pptx slide 3, trace the path",
+                single=single,
+            )
+            self.assertEqual(searches, 0)
+            self.assertIn("Widened view", out)
+            self.assertIn("Archive [S1]", out)
+            self.assertNotIn(clipped, str(calls[-1]))
+            self.assertEqual(
+                [len(self.pictures(c)) for c in calls],
+                [1, 1, 1] if single else [1, 2, 2],
+            )
+            raw = base64.b64decode(self.pictures(calls[-1])[-1].split(",")[1])
+            with Image.open(io.BytesIO(raw)) as im:
+                expected = pattern.crop((54, 27, 126, 63)).resize(
+                    (288, 144), Image.Resampling.LANCZOS
+                )
+                self.assertEqual(
+                    (im.size, im.tobytes()), (expected.size, expected.tobytes())
+                )
+        out, calls, _ = self.ask_with_responses(
+            ["NEEDS_DETAIL [S1]", "NEEDS_CONTEXT [S1]", "Archive [S1]"], single=True
+        )
+        self.assertIn("Widened view", out)
+        self.assertEqual(len(calls), 3)
+        out, calls, _ = self.ask_with_responses(
+            [self.zoom(box=[25, 25, 75, 75]), clipped, "NEEDS_CONTEXT [S1]"]
+        )
+        self.assertEqual(len(calls), 3)
+        self.assertNotIn("NEEDS_CONTEXT", out)
+        self.assertIn("couldn't verify", out)
+        for answer in [
+            "The cutoff date is Friday [S1].",
+            "The label is not cut off [S1].",
+            "UNSUPPORTED. No destination is specified.",
+        ]:
+            out, calls, _ = self.ask_with_responses([self.zoom(), answer])
+            self.assertEqual(len(calls), 2)
+            self.assertNotIn("Widened view", out)
+
+    def test_zoom_deadline_includes_render_and_caps_legacy_timeout(self):
+        module = self.build()
+        original = module.crop_batch
+
+        def render(*args):
+            clock[0] += 6
+            return original(*args)
+
+        for limit in (0, 15, 60):
+            clock = [0]
+            responses = [self.zoom(), {"content": "Archive [S1]"}]
+
+            async def run():
+                with (
+                    patch.object(module, "read_slides", side_effect=responses) as read,
+                    patch.object(module, "crop_batch", side_effect=render),
+                    patch.object(
+                        module.asyncio,
+                        "get_running_loop",
+                        return_value=SimpleNamespace(time=lambda: clock[0]),
+                    ),
+                ):
+                    await module.inspect_slides(
+                        None,
+                        None,
+                        "vision",
+                        module.library(),
+                        [module.library()["slides"][0]],
+                        [[("overview", "img")]],
+                        "test",
+                        True,
+                        True,
+                        AsyncMock(),
+                        timeout=limit,
+                    )
+                    return [r.args[-1] for r in read.await_args_list]
+
+            cap = limit if limit == 15 else 30
+            self.assertEqual(asyncio.run(run()), [cap, cap - 6])
+
     def test_progress_closes_on_failure_and_does_not_block_answers(self):
         events = AsyncMock()
         out, _, _ = self.ask_with_responses([RuntimeError("secret")], emitter=events)
@@ -456,7 +584,7 @@ class StandalonePipe(unittest.TestCase):
             self.zoom("S1", [0, 0, 45, 90], "call_2")["tool_calls"]
         )
         result, requests, embeds = self.ask_with_responses(
-            [batch, "Scanned text [S1]."], "Read slide 3"
+            [batch, "Scanned text [S1]."], "Read slide 3", max_zooms=2
         )
         self.assertEqual((len(requests), embeds), (2, 0))
         self.assertEqual(len(self.pictures(requests[1])), 3)
@@ -699,11 +827,11 @@ class StandalonePipe(unittest.TestCase):
         answer, inputs, embeds = self.ask_with_responses([text, "To Archive [S1]."])
         self.assertEqual(embeds, 1)
         self.assertIn("To Archive [S1]", answer)
-        self.assertIn("Checked overlapping views", answer)
+        self.assertIn("Single crop", answer)
         first, second = inputs
         self.assertNotIn(text, str(second))
-        self.assertEqual([len(self.pictures(p)) for p in inputs], [1, 3])
-        self.assertIn("overlapping detail", str(second))
+        self.assertEqual([len(self.pictures(p)) for p in inputs], [1, 2])
+        self.assertIn("crop at", str(second))
         self.assertNotIn("tools", second)
 
     def test_targeted_retry_preserves_source_order(self):

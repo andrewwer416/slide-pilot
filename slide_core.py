@@ -314,6 +314,11 @@ def question_parts(question, selected, chosen):
 
 def validate_answer(answer, selected):
     marker = answer.lstrip("*#` ").upper()
+    if marker.startswith("NEEDS_CONTEXT"):
+        return (
+            "unsupported",
+            "I couldn't verify the full extent of the detail in the available views.",
+        )
     if marker.startswith("NEEDS_DETAIL"):
         return "unsupported", "The slide detail is still unclear."
     if marker.startswith("UNSUPPORTED"):
