@@ -1,9 +1,9 @@
-"""Build a self-contained Open WebUI Function from the selected decks."""
+"""Build a small chat Pipe and a separate, inactive Open WebUI data Function."""
 
 import argparse
 import base64
 import csv
-import io
+import hashlib
 import json
 import re
 import tempfile
@@ -15,34 +15,29 @@ HERE = Path(__file__).resolve().parent
 
 
 def snapshot(root):
-    from PIL import Image
-
     index = json.loads((root / "index.json").read_bytes())
     config = index.get("config") or {}
     result = {
         "style": config.get("style"),
         "dimensions": 0,
         "slides": [],
-        "images": {},
+        "format": "pdf-v1",
+        "sources": {},
         "vectors": {},
     }
+    stored = {}
     for row in index["slides"]:
         item = {k: row[k] for k in ("deck", "slide", "text", "revision")}
         if row.get("title"):
             item["title"] = row["title"]
-        image_id = f"{row['revision']}-{row['slide']}"
-        if row.get("detail_path"):
-            image_id += "-detail"
-            item["detail"] = True
-        if image_id not in result["images"]:
-            # Keep just one lossless image per slide, even in detail packages.
-            with Image.open(root / (row.get("detail_path") or row["path"])) as im:
-                buffer = io.BytesIO()
-                im.save(buffer, "WEBP", lossless=True, method=3)
-                result["images"][image_id] = base64.b64encode(
-                    buffer.getvalue()
-                ).decode()
-        item["image"] = image_id
+        path = row["path"]
+        if path not in stored:
+            pdf = (root / path).read_bytes()
+            digest = hashlib.sha256(pdf).hexdigest()
+            if digest not in result["sources"]:
+                result["sources"][digest] = base64.b64encode(pdf).decode()
+            stored[path] = digest
+        item.update(source=stored[path], page=row["page"])
         if config:
             item["vectors"] = row["vectors"]
             if "image_vector" in row:
@@ -63,7 +58,7 @@ def snapshot(root):
     return result
 
 
-def function_code(data):
+def function_code(data="", data_id=""):
     template = (HERE / "pipe.py").read_text()
     # Inline the shared, reviewed Python source. Deck contents only enter a base64 literal.
     start = template.index("from slide_core import")
@@ -77,11 +72,12 @@ def function_code(data):
     if code.count('SNAPSHOT = ""') != 1:
         raise ValueError("Missing snapshot placeholder")
     code = code.replace('SNAPSHOT = ""', f'SNAPSHOT = "{data}"')
+    code = code.replace('DATA_ID = ""', "DATA_ID = " + json.dumps(data_id))
     compile(code, "slide_pilot.py", "exec")
     return code
 
 
-def snapshot_literal(source):
+def snapshot_literal(source, *, legacy_only=False):
     """Read only the data literal. Never run or import the old Function."""
     if not source.is_file() or source.suffix not in (".py", ".json"):
         raise ValueError("Select your existing data/packages/<id>.py or .json file.")
@@ -92,11 +88,17 @@ def snapshot_literal(source):
             isinstance(bundle, list)
             and len(bundle) == 1
             and isinstance(bundle[0], dict)
-            and bundle[0].get("type") == "pipe"
+            and bundle[0].get("type") in ("pipe", "filter")
             and isinstance(bundle[0].get("content"), str)
         ):
             raise ValueError("Expected a single Slide Pilot Function package.")
         original = bundle[0]["content"]
+    if legacy_only and "\nSLIDE_PILOT_LIBRARY = 1\n" in original:
+        raise ValueError(
+            "Use --code-only --id YOUR_PIPE_ID to update the chat Function."
+        )
+    if 'SNAPSHOT = ""' in original and 'DATA_ID = "' in original:
+        raise ValueError("Use the _data.py or _data.json library for this command.")
     matches = re.findall(r'^SNAPSHOT = "([a-zA-Z0-9+/]+={0,2})"$', original, re.M)
     if len(matches) != 1:
         raise ValueError("Missing or ambiguous Slide Pilot snapshot.")
@@ -124,7 +126,7 @@ def read_library(source):
 
 
 def extract_slide(source, deck, slide):
-    """Copy the exact lossless image into a new private file next to the package."""
+    """Render a selected PDF page or extract an older package’s stored image."""
     library = read_library(source)
     matches = [
         row
@@ -133,6 +135,19 @@ def extract_slide(source, deck, slide):
     ]
     if len(matches) != 1:
         raise ValueError("Select an exact deck filename and one visible slide number.")
+    if library.get("format") == "pdf-v1":
+        from slide_core import render_pdf
+
+        row = matches[0]
+        raw = base64.b64decode(library["sources"][row["source"]], validate=True)
+        with (
+            render_pdf(raw, row["page"], 2400) as im,
+            tempfile.NamedTemporaryFile(
+                dir=source.parent, prefix=f"slide-{slide}-", suffix=".png", delete=False
+            ) as f,
+        ):
+            im.save(f, "PNG")
+        return Path(f.name)
     image = base64.b64decode(library["images"][matches[0]["image"]], validate=True)
     if image[:4] != b"RIFF" or image[8:12] != b"WEBP":
         raise ValueError("Expected a packaged WebP slide image.")
@@ -192,8 +207,11 @@ def evaluate_search(source, cases):
 
 
 def refresh(source):
-    data = snapshot_literal(source)
+    data = snapshot_literal(source, legacy_only=True)
     code = function_code(data)
+    print(
+        "Legacy refresh preserves stored images. Repackage the original decks for source rendering."
+    )
     output = source.with_suffix(".updated.py")
     with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as f:
         f.write(code.encode())
@@ -201,21 +219,20 @@ def refresh(source):
     return output
 
 
-def export(root, target, name, identifier):
+def write_function(target, name, identifier, code, kind="pipe"):
     import documents
 
-    payload = json.dumps(
-        snapshot(root), separators=(",", ":"), allow_nan=False
-    ).encode()
-    code = function_code(base64.b64encode(zlib.compress(payload, 6)).decode())
+    compile(code, "slide_pilot.py", "exec")
     obj = {
         "id": identifier,
         "name": name,
-        "type": "pipe",
+        "type": kind,
         "is_active": False,
         "is_global": False,
         "meta": {
-            "description": "Ask about prepared PowerPoint and PDF slides with visual citations."
+            "description": "Private Slide Pilot library. Leave disabled."
+            if kind == "filter"
+            else "Ask about presentations and PDFs with source citations."
         },
         "content": code,
         "created_at": 0,
@@ -224,10 +241,26 @@ def export(root, target, name, identifier):
     documents.write_json(target.with_suffix(".json"), [obj])
     documents.atomic(target.with_suffix(".py"), code.encode())
     print(
-        f"Import {target.name}.json in Admin > Functions. Treat the entire file as sensitive."
+        f"Created {target.name}.json and .py · {len(code.encode()) / 1048576:.2f} MiB"
     )
+
+
+def export(root, target, name, identifier):
+    payload = json.dumps(
+        snapshot(root), separators=(",", ":"), allow_nan=False
+    ).encode()
+    data = base64.b64encode(zlib.compress(payload, 6)).decode()
+    # This inert Filter carries data only. The Pipe parses its one data literal.
+    source = (
+        '"""\ntitle: Slide Pilot Data\ndescription: Private source library. Leave disabled.\nversion: 1.0.0\n"""\n\n'
+        "class Filter:\n    pass\n\nSLIDE_PILOT_LIBRARY = 1\n"
+        f'SNAPSHOT = "{data}"\n'
+    )
+    data_id = identifier + "_data"
+    write_function(target.with_name(data_id), name + " Data", data_id, source, "filter")
+    write_function(target, name, identifier, function_code("", data_id))
     print(
-        f"Size {target.with_suffix('.json').stat().st_size / 1048576:.2f} MiB. The .py file is for review and editor updates."
+        f"Import {data_id}.json first and leave it disabled. Install or update the {identifier} Pipe separately. Protect both files."
     )
 
 
@@ -237,11 +270,9 @@ def main():
         "--sample", action="store_true", help="Use only the bundled synthetic decks"
     )
     parser.add_argument(
-        "--detail",
-        nargs="?",
-        const="*",
-        metavar="FILENAME",
-        help="Store a 4800px render for High detail retries, optionally for only one named deck or PDF.",
+        "--code-only",
+        action="store_true",
+        help="Write only the small Pipe for an existing data Function. Use the original --id.",
     )
     parser.add_argument(
         "--hybrid",
@@ -260,7 +291,7 @@ def main():
     parser.add_argument(
         "--extract",
         type=Path,
-        help="Export one stored image from a .py or .json for a direct chat comparison.",
+        help="Render one slide from a _data.py or _data.json library for a direct chat comparison.",
     )
     parser.add_argument(
         "--deck", help="Exact filename for --extract, including the extension."
@@ -279,10 +310,10 @@ def main():
         help="CSV with question, expected_deck and expected_slides.",
     )
     args = parser.parse_args()
-    if args.detail is not None and (
-        not args.detail or args.refresh or args.extract or args.evaluate
+    if args.code_only and (
+        args.hybrid or args.evaluate or args.extract or args.refresh
     ):
-        parser.error("--detail requires packaging from source files.")
+        parser.error("Use --code-only with the existing --id and optional --name.")
     if args.evaluate or args.cases:
         if (
             not args.evaluate
@@ -319,7 +350,7 @@ def main():
                 "Use --extract PACKAGE --deck FILENAME --slide NUMBER together."
             )
         print(
-            f"Saved the stored image to {extract_slide(args.extract, args.deck, args.slide)}. Keep this file private."
+            f"Saved the slide image to {extract_slide(args.extract, args.deck, args.slide)}. Keep this file private."
         )
         return
     if args.refresh:
@@ -338,6 +369,14 @@ def main():
             "Use a short lowercase identifier with letters, digits and underscores."
         )
     root = documents.DATA / "packages"
+    if args.code_only:
+        write_function(
+            root / identifier,
+            args.name or "Slide Pilot",
+            identifier,
+            function_code("", identifier + "_data"),
+        )
+        return
     # Each audience has its own index, including during simultaneous builds.
     documents.DATA = root / "cache" / identifier
     source = Path("examples" if args.sample else "decks")
@@ -347,7 +386,7 @@ def main():
         }
         if files != {"flows.pptx", "routing.pptx"}:
             parser.error("Keep only the two supplied sample decks in examples/.")
-    documents.build(source, lexical=not args.hybrid, detail=args.detail)
+    documents.build(source, lexical=not args.hybrid)
     export(
         documents.DATA,
         root / identifier,

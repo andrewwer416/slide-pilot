@@ -12,6 +12,7 @@ from slide_core import (
     full_slide,
     question_parts,
     rank_slides,
+    render_pdf,
     validate_answer,
 )
 
@@ -53,6 +54,9 @@ def search(question, deck=None, slides=None, lexical=False):
 
 
 def read_image(row):
+    if "page" in row:
+        with render_pdf(DATA / row["path"], row["page"], 2400) as im:
+            return full_slide(im)
     with Image.open(DATA / row["path"]) as im:
         return full_slide(im)
 
@@ -96,7 +100,11 @@ def run(
         status, answer, usage = interpret(question, selected, chosen)
     finish = time.monotonic()
     candidates = [
-        {k: r[k] for k in ("deck", "slide", "scores", "path", "revision")}
+        {
+            k: r[k]
+            for k in ("deck", "slide", "scores", "path", "revision", "page")
+            if k in r
+        }
         for r in ranked[:10]
     ]
     return {

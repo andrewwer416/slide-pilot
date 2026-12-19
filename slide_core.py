@@ -6,6 +6,7 @@ import math
 import re
 import sqlite3
 import struct
+import threading
 import unicodedata
 from collections import Counter, defaultdict
 
@@ -24,6 +25,76 @@ def cosine(a, b):
             "Embedding dimensions changed. Check the configuration and reindex."
         )
     return sum(x * y for x, y in zip(a, b))
+
+
+class SourceError(ValueError):
+    """Static, safe diagnostic for the Open WebUI response."""
+
+
+def render_pdf(data, page_number, pixels, box=None):
+    """Render one visible PDF page or a normalized top-left region directly to RGB."""
+    try:
+        import pypdfium2 as pdfium
+    except (ImportError, OSError):
+        raise SourceError(
+            "The source renderer is unavailable. Configure the separate renderer in the Function Valves."
+        ) from None
+    if (
+        type(page_number) is not int
+        or page_number < 1
+        or type(pixels) is not int
+        or not 512 <= pixels <= 4800
+    ):
+        raise SourceError("Invalid page or resolution.")
+    if box is None:
+        box = (0, 0, 1, 1)
+    if (
+        not isinstance(box, (tuple, list))
+        or len(box) != 4
+        or any(type(n) not in (float, int) for n in box)
+    ):
+        raise SourceError("Invalid source region.")
+    x, y, right, bottom = box
+    if not (
+        0 <= x < right <= 1
+        and 0 <= y < bottom <= 1
+        and right - x >= 0.01
+        and bottom - y >= 0.01
+    ):
+        raise SourceError("Invalid source region.")
+    # PDFium is process-global. Serialize native calls across Function instances.
+    lock = vars(pdfium).setdefault("_slide_pilot_render_lock", threading.Lock())
+    try:
+        with lock, pdfium.PdfDocument(data) as document:
+            if page_number > len(document):
+                raise SourceError("Source page missing. Repackage the original files.")
+            page = document[page_number - 1]
+            try:
+                w, h = page.get_size()
+                if not (0 < w <= 1000000 and 0 < h <= 1000000):
+                    raise SourceError("Invalid PDF dimensions.")
+                width, height = w * (right - x), h * (bottom - y)
+                # Bound both the output bitmap and the effective page coordinate
+                # range. PDFium draws just the requested region into the bitmap.
+                scale = min(
+                    pixels / max(width, height),
+                    math.sqrt(16000000 / (width * height)),
+                    32768 / max(w, h),
+                )
+                crop = (x * w, (1 - bottom) * h, (1 - right) * w, y * h)
+                bitmap = page.render(scale=scale, crop=crop)
+                try:
+                    return bitmap.to_pil().convert("RGB")
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+    except SourceError:
+        raise
+    except Exception:
+        raise SourceError(
+            "Cannot render the selected source. Check the PDF and rebuild the package."
+        ) from None
 
 
 def image_url(image, limit):

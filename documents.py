@@ -17,6 +17,7 @@ import pypdfium2 as pdfium
 from PIL import Image
 
 import models
+from slide_core import render_pdf
 
 DATA = Path(os.environ.get("SLIDE_DATA", "data")).resolve()
 
@@ -176,72 +177,75 @@ def ocr(path, lang):
     return boxes
 
 
-def pages(source, lang, numbers=None, *, detail=False):
-    with source.open("rb") as f:
-        h = hashlib.sha256()
-        for chunk in iter(lambda: f.read(1048576), b""):
-            h.update(chunk)
-    revision = h.hexdigest()
+def pages(source, lang, numbers=None):
+    """Keep one PDF per revision. OCR uses a temporary raster in a private folder."""
+    revision = hashlib.sha256(source.read_bytes()).hexdigest()
     key = models.digest(
         [
-            "render-detail-4800-v1" if detail else "render-v2",
+            "render-v2",
             revision,
             source.suffix.lower(),
             lang,
             os.getenv("RENDER_TAG", ""),
         ]
     )
-    folder = DATA / "renders" / key
+    folder = DATA / "sources" / key
     index = folder / "pages.json"
-    if index.exists():
+    saved = folder / "source.pdf"
+    if index.exists() and saved.exists():
         return json.loads(index.read_bytes())
-    folder.mkdir(parents=True, exist_ok=True)
     items = []
     with tempfile.TemporaryDirectory() as t:
-        pdf, numbers = export(source, Path(t).resolve(), numbers)
-        with pdfium.PdfDocument(pdf) as doc:
+        tmp = Path(t).resolve()
+        pdf, numbers = export(source, tmp, numbers)
+        data = pdf.read_bytes()
+        if hashlib.sha256(source.read_bytes()).hexdigest() != revision:
+            raise ValueError(
+                "File changed during conversion. Wait for the copy to finish and retry."
+            )
+        with pdfium.PdfDocument(data) as doc:
             if numbers is None:
                 numbers = list(range(1, len(doc) + 1))
-            if len(doc) != len(numbers):
+            if not numbers or len(doc) != len(numbers):
                 raise ValueError(
                     f"{source.name} rendered page count differs from visible slide count. Verify an exported PDF."
                 )
             for i, n in enumerate(numbers):
-                print(f"Rendering {source.name} · slide {n}", flush=True)
+                print(f"Indexing {source.name} · slide {n}", flush=True)
                 page = doc[i]
                 textpage = page.get_textpage()
                 native = " ".join(textpage.get_text_bounded().split())
                 textpage.close()
-                scale = (4800 if detail else 2400) / max(page.get_size())
-                bitmap = page.render(scale=scale)
-                im = bitmap.to_pil().convert("RGB")
-                bitmap.close()
                 page.close()
-                path = folder / f"{n}.png"
-                im.save(path)
-                im.close()
-                labels = ocr(path, lang)
+                labels = []
+                if lang:
+                    path = tmp / "ocr.png"
+                    with render_pdf(data, i + 1, 2400) as im:
+                        im.save(path)
+                    labels = ocr(path, lang)
                 items.append(
                     {
                         "slide": n,
-                        "path": path.relative_to(DATA).as_posix(),
+                        "page": i + 1,
+                        "path": saved.relative_to(DATA).as_posix(),
                         "native": native,
                         "boxes": labels,
                         "revision": revision,
+                        # Preserve the previous vector cache identity across upgrades.
+                        "vector_key": f"renders/{key}/{n}.png",
                     }
                 )
-    if not items:
-        raise ValueError(f"No visible slides in {source.name}")
+        atomic(saved, data)
     write_json(index, items)
     return items
 
 
-def vector(text, cfg, image_path=None):
-    key = models.digest([cfg, text, image_path])
+def vector(text, cfg, page=None):
+    key = models.digest([cfg, text, page["vector_key"] if page else None])
     path = DATA / "vectors" / (key + ".json")
     if not path.exists():
-        if image_path:
-            with Image.open(DATA / image_path) as im:
+        if page:
+            with render_pdf(DATA / page["path"], page["page"], 2400) as im:
                 v = models.embed(models.image_url(im, 1280), image=True)
         else:
             v = models.embed(text)
@@ -249,7 +253,7 @@ def vector(text, cfg, image_path=None):
     return key
 
 
-def build(source, lexical=False, no_ocr=False, detail=None):
+def build(source, lexical=False, no_ocr=False):
     if not source.exists():
         raise ValueError(f"Missing input {source}")
     files = sorted(
@@ -261,8 +265,6 @@ def build(source, lexical=False, no_ocr=False, detail=None):
     )
     if not files:
         raise ValueError("Provide a .pptx, a .pdf, or a directory containing them.")
-    if detail and detail != "*" and detail not in {file.name for file in files}:
-        raise ValueError("Use --detail alone or with one exact .pptx or .pdf filename.")
     cfg = None if lexical else models.settings()
     rows = []
     for file in files:
@@ -271,22 +273,10 @@ def build(source, lexical=False, no_ocr=False, detail=None):
         rendered = pages(
             file, "" if no_ocr else os.getenv("OCR_LANG", "eng"), list(titles)
         )
-        # Keep retrieval on the original 2400px cache so enabling detail never
-        # invalidates existing text or image vectors. No second OCR pass.
-        large = {}
-        if detail in ("*", file.name):
-            high = pages(file, "", list(titles), detail=True)
-            if [(p["revision"], p["slide"]) for p in high] != [
-                (p["revision"], p["slide"]) for p in rendered
-            ]:
-                raise ValueError("The file changed during rendering. Try again.")
-            large = {p["slide"]: p["path"] for p in high}
         for page in rendered:
             ocr_text = " ".join(w[0] for w in page["boxes"])
             text = f"{file.stem} | {page['native']} | {ocr_text}"
             row = {**page, "deck": file.name, "text": text}
-            if large:
-                row["detail_path"] = large[page["slide"]]
             title = titles.get(page["slide"])
             if title:
                 row["title"] = title
@@ -296,7 +286,7 @@ def build(source, lexical=False, no_ocr=False, detail=None):
                     vector(text[i : i + 1600], cfg) for i in range(0, len(text), 1450)
                 ]
                 if cfg["images"]:
-                    row["image_vector"] = vector("", cfg, page["path"])
+                    row["image_vector"] = vector("", cfg, page)
             rows.append(row)
     write_json(DATA / "index.json", {"config": cfg, "slides": rows})
     print(

@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -48,7 +49,31 @@ class StandalonePipe(unittest.TestCase):
             self.root / "index.json", {"config": cfg, "slides": [self.row]}
         )
         with patch.dict(os.environ, EMBED_KEY="UNSHAREABLE", CHAT_KEY="UNSHAREABLE"):
-            package_model.export(self.root, self.root / "demo", "Demo", "demo")
+            # Model older packages explicitly, without a production raster packager.
+            item = {
+                k: self.row[k]
+                for k in ("deck", "slide", "text", "revision", "title", "vectors")
+                if k in self.row
+            }
+            item["image"] = "legacy"
+            if self.row.get("detail_path"):
+                item["detail"] = True
+            with Image.open(
+                self.root / (self.row.get("detail_path") or self.row["path"])
+            ) as im:
+                buf = io.BytesIO()
+                im.save(buf, "WEBP", lossless=True)
+            legacy = dict(
+                slides=[item],
+                style="prefix" if hybrid else None,
+                dimensions=2 if hybrid else 0,
+                images={"legacy": base64.b64encode(buf.getvalue()).decode()},
+                vectors={"v": [1, 0]} if hybrid else {},
+            )
+            data = base64.b64encode(zlib.compress(json.dumps(legacy).encode())).decode()
+            package_model.write_function(
+                self.root / "demo", "Demo", "demo", package_model.function_code(data)
+            )
         obj = json.loads((self.root / "demo.json").read_bytes())[0]
         self.assertEqual(obj["content"], (self.root / "demo.py").read_text())
         self.assertFalse(obj["is_active"])
@@ -183,6 +208,9 @@ class StandalonePipe(unittest.TestCase):
                 "VISION_MAX_TOKENS",
                 "EMBED_MODEL",
                 "DOCUMENT_TOOLS",
+                "RENDER_URL",
+                "RENDER_TOKEN",
+                "RENDER_CA",
                 "RERANK_MODEL",
                 "RERANK_IMAGES",
                 "RERANK_TIMEOUT_SECONDS",
@@ -241,14 +269,14 @@ class StandalonePipe(unittest.TestCase):
             )
         )
 
-    def test_new_packages_omit_geometry_and_legacy_tools(self):
+    def test_legacy_read_omits_geometry_and_legacy_tools(self):
         self.row["diagram"] = {"paths": [{"ends": ["Alpha", "Beta"]}]}
         module = self.build()
         (row,) = module.library()["slides"]
         self.assertNotIn("diagram", row)
         self.assertNotIn("boxes", row)
         code = (self.root / "demo.py").read_text()
-        self.assertIn("version: 2.2.0", code)
+        self.assertIn("version: 3.0.0", code)
         for legacy in [
             "zoom_slide",
             "AUTO_ZOOM",

@@ -109,6 +109,11 @@ class Pilot(unittest.TestCase):
         self.assertEqual(documents.visible_numbers(pptx), [1, 3, 4])
         if shutil.which("soffice"):
             documents.build(pptx, True, True)
+            snapshot = package_model.snapshot(self.root)
+            self.assertEqual(
+                [(r["slide"], r["page"]) for r in snapshot["slides"]],
+                [(1, 1), (3, 2), (4, 3)],
+            )
             self.assertEqual(
                 [
                     s["slide"]
@@ -139,7 +144,7 @@ class Pilot(unittest.TestCase):
             "Prepared images", reports.save_report(result, selected).read_text()
         )
         row = engine.search("Canyon", lexical=True)[0]
-        with Image.open(self.root / row["path"]) as im:
+        with documents.render_pdf(self.root / row["path"], row["page"], 2400) as im:
             with Image.open(
                 io.BytesIO(base64.b64decode(selected[0].split(",")[1]))
             ) as received:
@@ -400,32 +405,29 @@ class Pilot(unittest.TestCase):
             self.assertIn("image", engine.search("Quartz")[0]["scores"])
         documents.build(deck)
 
-    def test_detail_uses_separate_render_cache_and_reuses_all_embeddings(self):
+    def test_source_cache_deduplicates_pdf_and_reuses_all_embeddings(self):
         source = self.root / "documents"
         source.mkdir()
         Image.new("RGB", (800, 400), "white").save(source / "A.pdf")
         shutil.copyfile(source / "A.pdf", source / "B.pdf")
         with patch.dict(os.environ, EMBED_STYLE="nim", IMAGE_EMBED="1"):
-            with self.assertRaisesRegex(ValueError, "exact"):
-                documents.build(source, no_ocr=True, detail="missing.pdf")
             documents.build(source, no_ocr=True)
             original = package_model.snapshot(self.root)
-            self.assertEqual(len(original["images"]), 1)
+            self.assertEqual(len(original["sources"]), 1)
+            self.assertNotIn("images", original)
+            self.assertFalse(list(self.root.rglob("*.png")))
             self.assertTrue(self.calls)
             before = len(self.calls)
-            documents.build(source, no_ocr=True, detail="A.pdf")
-            upgraded = package_model.snapshot(self.root)
-            self.assertEqual(len(upgraded["images"]), 2)
-            self.assertEqual(upgraded["vectors"], original["vectors"])
-            self.assertEqual(len(self.calls), before)
-            for row in upgraded["slides"]:
-                detail = row["deck"] == "A.pdf"
-                self.assertEqual(bool(row.get("detail")), detail)
-                raw = base64.b64decode(upgraded["images"][row["image"]])
-                with Image.open(io.BytesIO(raw)) as im:
-                    self.assertEqual(im.size, (4800, 2400) if detail else (2400, 1200))
-            with patch.object(
-                documents, "export", side_effect=AssertionError("cache missed")
+            with (
+                patch.object(
+                    documents, "export", side_effect=AssertionError("cache missed")
+                ),
+                patch.object(
+                    documents,
+                    "render_pdf",
+                    side_effect=AssertionError("cached vectors need no rendering"),
+                ),
             ):
-                documents.build(source, no_ocr=True, detail="A.pdf")
+                documents.build(source, no_ocr=True)
                 self.assertEqual(len(self.calls), before)
+                self.assertEqual(package_model.snapshot(self.root), original)

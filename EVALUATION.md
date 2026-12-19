@@ -14,7 +14,7 @@ Index the examples directory, then run the following questions individually. Kee
 | At Canyon depot, where does a package go from Dock D if the gate is closed? | routing.pptx 2 | Up to Dock C |
 | What is the daily parcel capacity of Canyon depot? | No capacity given | Unsupported. Zone numbers and station codes are not capacity |
 
-Record each case in [scores.csv](scores.csv) privately. Use `Search:` to check the top five, then pin the expected slide, then ask without pinning. Preserve the original wording. If the ranking is good and the pinned read fails, inspect the stored image with `--extract` and check provider image scaling. Verify the direction of each arrow against the source. Record wrong answers and unnecessary refusals separately.
+Record each case in [scores.csv](scores.csv) privately. Use `Search:` to check the top five, then pin the expected slide, then ask without pinning. Preserve the original wording. If the ranking is good and the pinned read fails, render the source with `--extract` and check provider image scaling. Verify the direction of each arrow against the source. Record wrong answers and unnecessary refusals separately.
 
 ## Measure retrieval separately from comprehension
 
@@ -27,7 +27,7 @@ Which diagrams contain both Quartz and Archive?,flows.pptx,2|3
 ```
 
 ```sh
-python3 package_model.py --evaluate dist/slide_pilot_demo.json --cases cases.csv
+python3 package_model.py --evaluate dist/slide_pilot_demo_data.json --cases cases.csv
 ```
 
 The command reports how many questions have **all** required slides in the first one, three and five results. It runs the keyword and identifier baseline entirely offline using SQLite FTS5. It never reads gateway credentials, calls either model or prints private questions. It does not measure Nemotron. For live hybrid ranking, send `Search: <question>` for each case, record the actual positions, then compare the top-three coverage with the offline results. If a package contains image vectors, the report shows the image rank separately from the text rank.
@@ -54,6 +54,6 @@ The optional [handoffs.pptx](tests/handoffs.pptx) is a regression example only. 
 
 ## Evaluate visual detail recovery
 
-Use a slide with a verified fine feature such as a small legend entry or a thin line. Pin that slide and run the same question at High with `HIGH_DETAIL_RETRIES` at 0 and then 2. Repeat after a source build with `--detail "YourDeck.pptx"`. Compare the answer to the original file. A more confident answer without the correct mapping counts as a failure.
+Use a slide with a verified fine feature such as a small legend entry or a thin line. Pin that slide and run the same question at High with `HIGH_DETAIL_RETRIES` at 0 and then 2. Compare a title-only question with a diagram question. Confirm the former can finish with **extracted text only** and the latter invokes `render_slide_region`. Compare the answer to the original file. A more confident answer without the correct mapping counts as a failure.
 
-Repeat unpinned when the correct slide ranks second. Check the expanded effort summary for a same-slide retry before any later candidate, including the full resolution or a focused or overlapping view. A normal successful answer, a missing topic or an unrelated caveat should not need extra reads. Record extra time, correct recoveries, new errors and unresolved cases. Include both editable diagrams and screenshots.
+Repeat unpinned when the correct slide ranks second. Check the expanded effort summary for a same-slide retry before any later candidate, including the full resolution or a region rendered directly from the PDF. A normal successful answer, a missing topic or an unrelated caveat should not need extra reads. Record extra time, correct recoveries, new errors and unresolved cases. Include both editable diagrams and screenshots.

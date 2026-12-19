@@ -8,6 +8,7 @@ from PIL import Image
 
 import models
 from documents import DATA, atomic, write_json
+from slide_core import render_pdf
 
 STYLE = """
 *{box-sizing:border-box}
@@ -66,7 +67,12 @@ def save_report(result, selected):
     if not selected:
         body += "<section>"
         for c in candidates:
-            with Image.open(DATA / c["path"]) as im:
+            preview = (
+                render_pdf(DATA / c["path"], c["page"], 800)
+                if "page" in c
+                else Image.open(DATA / c["path"])
+            )
+            with preview as im:
                 url = models.image_url(im, 800)
             body += f"""<article><b>{escape(c["deck"])} · {c["slide"]}</b><img alt="Slide preview" src="{url}"></article>"""
         body += "</section>"
