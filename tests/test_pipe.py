@@ -159,114 +159,35 @@ class StandalonePipe(unittest.TestCase):
             vision.assert_not_awaited()
             embed.assert_not_awaited()
 
-    def test_reader_reuses_snapshot_and_rechecks_both_allowlists(self):
-        self.build(True)
-        source = (self.root / "demo.py").read_text()
-        package_model.write_package(
-            self.root / "reader",
-            "Reader",
-            "slide_pilot_reader",
-            package_model.reader_code(),
-        )
-        (bundle,) = json.loads((self.root / "reader.json").read_text())
-        self.assertFalse(bundle["is_active"] or bundle["is_global"])
-        self.assertLess(len(bundle["content"].encode()), 100000)
-        self.assertIn('SNAPSHOT = ""', bundle["content"])
-        self.assertNotIn("Quarterly.pptx", bundle["content"])
-        ast.parse(bundle["content"], feature_version=(3, 6))
-        spec = importlib.util.spec_from_file_location(
-            "reader_demo", self.root / "reader.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+    def test_original_function_defaults_with_saved_153_valves(self):
+        module = self.build(True)
         model = module.Pipe()
+        model.valves = model.Valves(
+            VISION_MODEL="vision",
+            EMBED_MODEL="nemotron",
+            ALLOWED_USERS="002",
+            VISION_MAX_TOKENS=131072,
+            TOP_SLIDES=2,
+            AUTO_ZOOM=True,
+            NATIVE_TOOLS=False,
+        )
         self.assertTrue(model.valves.SINGLE_IMAGE)
         self.assertEqual(model.valves.VISION_TIMEOUT_SECONDS, 60)
-        model.valves.SOURCE_ID = "pilot"
-        body = {
-            "model": "slide_pilot_reader",
-            "messages": [{"role": "user", "content": "List decks"}],
-            "SOURCE_ID": "other",
-        }
-
-        def ask():
-            return asyncio.run(model.pipe(body, self.user))
-
-        with (
-            patch.object(
-                module, "source_settings", return_value={"ALLOWED_USERS": "002"}
-            ) as settings,
-            patch.object(
-                module, "source_revision", return_value="version1"
-            ) as revision,
-            patch.object(
-                module,
-                "fetch_snapshot",
-                return_value=module.extract_library(
-                    source + '\nraise Exception("must never execute")'
-                ),
-            ) as fetch,
-        ):
-            self.assertIn("Access denied", ask())
-            settings.assert_not_awaited()
-            model.valves.ALLOWED_USERS = "002"
-            self.assertIn("Quarterly.pptx", ask())
-            self.assertIn("Quarterly.pptx", ask())
-            fetch.assert_awaited_once_with("pilot", "version1")
-            self.assertEqual(revision.await_count, 2)
-            settings.return_value = {"ALLOWED_USERS": "001"}
-            self.assertNotIn("Quarterly.pptx", ask())
-            settings.return_value = {"ALLOWED_USERS": "002"}
-            revision.return_value = "version2"
-            self.assertIn("Quarterly.pptx", ask())
-            fetch.assert_awaited_with("pilot", "version2")
-            revision.side_effect = PermissionError("private")
-            self.assertIn("Cannot open", ask())
-            self.assertNotIn("private", ask())
-            settings.side_effect = RuntimeError("private")
-            self.assertIn("Cannot open", ask())
-            self.assertEqual(fetch.await_count, 2)
-        for invalid in [
-            source + '\nSNAPSHOT = "secret"\n',
-            'SNAPSHOT = "abc"',
-            "SECRET",
-        ]:
-            with self.assertRaises(ValueError):
-                module.extract_library(invalid)
-
-    def test_reader_checks_original_model_access_before_loading_settings(self):
-        import reader
-
-        entry = {"id": "pilot", "pipe": {"type": "pipe"}}
-        request = SimpleNamespace(
-            app=SimpleNamespace(state=SimpleNamespace(MODELS={"pilot": entry}))
+        self.assertFalse(hasattr(model.valves, "SOURCE_ID"))
+        self.assertEqual(model.valves.VISION_MAX_TOKENS, 131072)
+        self.assertFalse(model.valves.NATIVE_TOOLS)
+        body = {"messages": [{"role": "user", "content": "List decks"}]}
+        self.assertIn("Quarterly.pptx", asyncio.run(model.pipe(body, self.user)))
+        self.assertIn("Access denied", asyncio.run(model.pipe(body, self.admin)))
+        out, requests, embeds = self.ask_with_responses(
+            ["Archive [S1]"],
+            "Zoom: In Quarterly.pptx slide 3, read Archive",
+            single=None,
         )
-        user = SimpleNamespace(role="user")
-        access = AsyncMock(side_effect=PermissionError())
-        valves = AsyncMock(return_value={"ALLOWED_USERS": "002"})
-        with patch.dict(
-            sys.modules,
-            {
-                "open_webui.config": SimpleNamespace(BYPASS_ADMIN_ACCESS_CONTROL=True),
-                "open_webui.models.functions": SimpleNamespace(
-                    Functions=SimpleNamespace(get_function_valves_by_id=valves)
-                ),
-                "open_webui.models.users": SimpleNamespace(
-                    Users=SimpleNamespace(get_user_by_id=AsyncMock(return_value=user))
-                ),
-                "open_webui.utils.models": SimpleNamespace(check_model_access=access),
-            },
-        ):
-            with self.assertRaises(PermissionError):
-                asyncio.run(reader.source_settings(request, self.user, "pilot"))
-            access.assert_awaited_once_with(user, entry)
-            valves.assert_not_awaited()
-            access.side_effect = None
-            self.assertEqual(
-                asyncio.run(reader.source_settings(request, self.user, "pilot")),
-                valves.return_value,
-            )
-            valves.assert_awaited_once_with("pilot")
+        self.assertIn("Single crop", out)
+        self.assertEqual(
+            (len(requests), len(self.pictures(requests[0])), embeds), (1, 1, 0)
+        )
 
     def test_packaged_inventory_access_and_pins(self):
         packaged = self.build()
@@ -390,7 +311,8 @@ class StandalonePipe(unittest.TestCase):
         if max_tokens is not None:
             model.valves.VISION_MAX_TOKENS = max_tokens
         model.valves.LOW_REASONING = low_reasoning
-        model.valves.SINGLE_IMAGE = single
+        if single is not None:
+            model.valves.SINGLE_IMAGE = single
         if two:
             rows = module.library()["slides"]
             rows.append(dict(rows[0], slide=7))

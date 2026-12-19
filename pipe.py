@@ -1,7 +1,7 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 1.5.4
+version: 1.5.5
 """
 
 import asyncio
@@ -39,13 +39,9 @@ from slide_core import (
 SNAPSHOT = ""
 
 
-def decode_snapshot(data):
-    return json.loads(zlib.decompress(base64.b64decode(data, validate=True)))
-
-
 @lru_cache(maxsize=1)
 def library():
-    return decode_snapshot(SNAPSHOT)
+    return json.loads(zlib.decompress(base64.b64decode(SNAPSHOT, validate=True)))
 
 
 def last_question(body):
@@ -840,14 +836,17 @@ class Pipe:
             description="Hybrid packages only. Open WebUI ID of the same embedding model used for packaging. Blank uses keywords.",
         )
         TOP_SLIDES: int = Field(
-            default=2, ge=1, le=2, description="Slides to read per search."
+            default=2,
+            ge=1,
+            le=2,
+            description="Slides to read per search when SINGLE_IMAGE is off.",
         )
         SINGLE_IMAGE: bool = Field(
-            default=False,
+            default=True,
             description="Use one slide and send one image per vision request, up to 1200 pixels on the long edge. Zoom replaces the overview.",
         )
         VISION_TIMEOUT_SECONDS: int = Field(
-            default=0,
+            default=60,
             ge=0,
             le=600,
             description="Per vision request. Zero uses the server timeout.",
@@ -863,7 +862,6 @@ class Pipe:
 
     def __init__(self):
         self.valves = self.Valves()
-        self._snapshot = None
 
     def allowed(self, identity):
         if (
@@ -902,7 +900,7 @@ class Pipe:
             if __user__["role"] != "admin":
                 return "Access denied. Only an approved administrator can check vision settings."
             return await vision_settings(__request__, self.valves)
-        if not SNAPSHOT and self._snapshot is None:
+        if not SNAPSHOT:
             return "Import the packaged Slide Pilot Function with its slide library."
         started = False
 
@@ -928,9 +926,7 @@ class Pipe:
                 await progress("Slide review finished", done=True)
 
     async def _answer(self, body, question, __user__, __request__, progress):
-        snapshot = self._snapshot
-        if snapshot is None:
-            snapshot = await asyncio.to_thread(library)
+        snapshot = await asyncio.to_thread(library)
         rows = snapshot["slides"]
         command, sep, rest = question.partition(":")
         command = command.strip().casefold() if sep else ""
