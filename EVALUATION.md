@@ -21,3 +21,13 @@ Record a case in [scores.csv](scores.csv) for each real question. First use sear
 3. If a manual box succeeds where the automatic one fails, work on region selection.
 4. If the correct image is visible in a single-slide test and the answer is still wrong, check server image downscaling, then the model. Record the incorrect claim, including swaps of source and destination.
 5. Count an answer as fully supported only if the conclusion and every necessary source are correct. Track unsupported claims and unnecessary refusals separately. Report elapsed time for retrieval and Inkling individually. A lower latency with worse evidence is not a quality gain.
+
+## Test model-directed zoom on unfamiliar material
+
+Keep a set of unseen examples out of development. Include an editable PowerPoint, a flattened diagram, a dense table, a screenshot and a PDF page. Decide the correct answers in advance, including at least one question that the image cannot answer. Use only material approved for the package audience.
+
+1. Pin the same slide, ask the same question in a new chat, and compare **AUTO_ZOOM** on and off. Repeat with the explicit `Zoom:` prefix. Keep temperature, model, rendering and question wording fixed.
+2. Record the result, location of the evidence, actual regions in **Slide inspection details**, whether the model asked for them, latency and any unsupported claims. Score responses against the original files. A tool call alone earns no credit.
+3. If a model skips a needed crop, repeat with an explicit request to use `zoom_slide`. If the correct region still fails, check that those details are visible in the stored render. Compare the same question without pinning to isolate retrieval failures.
+
+The optional [handoffs.pptx](tests/handoffs.pptx) is a regression example only. Add it to a test package to check whether the model can follow overlapping strokes. The expected placements are Alder in Build, Birch in Design, Dahlia in Release and Elm in Review. Cedar ends at the divider between Build and Test. Keep this answer key outside the package.

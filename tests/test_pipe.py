@@ -1,7 +1,9 @@
 """Build the actual import file and exercise the Pipe without a running Open WebUI."""
 
 import asyncio
+import base64
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -13,7 +15,6 @@ from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
-import connectors
 import documents
 import package_model
 import pipe
@@ -61,6 +62,7 @@ class StandalonePipe(unittest.TestCase):
 
     def test_deny_before_data_or_inference(self):
         model = pipe.Pipe()
+        denied_emitter = AsyncMock()
         spoofed = {
             "messages": [{"role": "user", "content": "List decks"}],
             "__user__": self.user,
@@ -69,7 +71,13 @@ class StandalonePipe(unittest.TestCase):
             pipe, "library", side_effect=AssertionError("accessed library")
         ):
             for who in (None, self.admin, self.user):
-                self.assertIn("Access denied", asyncio.run(model.pipe(spoofed, who)))
+                self.assertIn(
+                    "Access denied",
+                    asyncio.run(
+                        model.pipe(spoofed, who, __event_emitter__=denied_emitter)
+                    ),
+                )
+            denied_emitter.assert_not_awaited()
             model.valves.ALLOWED_USERS = "002"
             for who in (
                 self.admin,
@@ -165,78 +173,228 @@ class StandalonePipe(unittest.TestCase):
         *,
         auto=True,
         two=False,
-        diagram=None,
+        native=True,
+        emitter=None,
     ):
-        self.row["diagram"] = diagram or {
-            "segments": 15,
-            "skipped": 0,
-            "paths": [
-                {
-                    "ends": ["Juniper", f"Destination {i}"],
-                    "parts": 1,
-                    "direction": "forward",
-                    "attached": False,
-                    "box": [10, 10, 80, 60],
-                }
-                for i in range(15)
-            ],
-        }
+        # Hostile, unsupported or stale extraction data must never affect the
+        # model, the first view, or user-visible fallback text.
+        self.row["diagram"] = {"paths": [{"ends": ["Juniper", "UNTRUSTED_GUESS"]}]}
         module = self.build(True)
         model = module.Pipe()
         model.valves.ALLOWED_USERS = "002"
         model.valves.VISION_MODEL = "vision"
         model.valves.EMBED_MODEL = "nemotron"
         model.valves.AUTO_ZOOM = auto
+        model.valves.NATIVE_TOOLS = native
         if two:
             rows = module.library()["slides"]
             rows.append(dict(rows[0], slide=7))
         users = SimpleNamespace(
             Users=SimpleNamespace(get_user_by_id=AsyncMock(return_value=self.user))
         )
+        request = SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(MODELS={"vision": {"id": "vision"}})
+            )
+        )
+
+        def api_response(r):
+            if isinstance(r, (Exception, SimpleNamespace)):
+                return r
+            message = {"content": r} if isinstance(r, str) else r
+            return {
+                "choices": [
+                    {
+                        "message": message,
+                        "finish_reason": "tool_calls"
+                        if message.get("tool_calls")
+                        else "stop",
+                    }
+                ]
+            }
+
+        vision = AsyncMock(side_effect=[api_response(r) for r in replies])
+        chat = SimpleNamespace(generate_chat_completion=vision)
         with (
-            patch.dict(sys.modules, {"open_webui.models.users": users}),
+            patch.dict(
+                sys.modules,
+                {"open_webui.models.users": users, "open_webui.utils.chat": chat},
+            ),
             patch.object(module, "query_embedding", return_value=[1, 0]) as query,
-            patch.object(module, "read_slides", side_effect=replies) as vision,
         ):
             body = {"messages": [{"role": "user", "content": question}]}
-            response = asyncio.run(model.pipe(body, self.user))
-        inputs = [c.args[-1] for c in vision.await_args_list]
+            response = asyncio.run(
+                model.pipe(body, self.user, request, __event_emitter__=emitter)
+            )
+        inputs = [c.args[1] for c in vision.await_args_list]
+        self.assertNotIn("UNTRUSTED_GUESS", str(inputs) + response)
+        self.assertNotIn("PowerPoint connectors", str(inputs))
         return response, inputs, query.await_count
 
-    def test_bar_measurements_survive_inconclusive_model(self):
-        ((_, root, dims),) = connectors.slides("tests/handoffs.pptx")
-        native = " ".join(t.text or "" for t in root.findall(".//{*}t"))
-        diagram = connectors.trace(root, dims, native)
-        unclear = "UNSUPPORTED. The teal connector lines are not resolvable into labeled paths."
-        answer, inputs, embeds = self.ask_with_responses(
-            [unclear, unclear],
-            "Which segment of the bar for each element on slide 3?",
-            diagram=diagram,
+    @staticmethod
+    def zoom(view="S1", box=(50, 0, 100, 100), ident="call_1", name="zoom_slide"):
+        return {
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": ident,
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": json.dumps({"view": view, "box": box}),
+                    },
+                }
+            ],
+        }
+
+    @staticmethod
+    def pictures(payload):
+        return [
+            p["image_url"]["url"]
+            for m in payload["messages"]
+            if isinstance(m["content"], list)
+            for p in m["content"]
+            if p["type"] == "image_url"
+        ]
+
+    def test_nested_native_zoom_uses_original_pixels_and_preserves_citations(self):
+        events = AsyncMock()
+        pattern = Image.frombytes(
+            "RGB", (180, 90), bytes(i % 251 for i in range(180 * 90 * 3))
         )
-        self.assertEqual((len(inputs), embeds), (2, 0))
-        for parts in inputs:
-            self.assertIn('"element": "Alder"', str(parts))
-            self.assertIn('"label": "Build"', str(parts))
-            self.assertNotIn("unresolved line segments", str(parts))
-        self.assertEqual(answer.count("Bar position"), 5)
-        self.assertIn(
-            "`Cedar` · 40% from left (top edge) · on or near a divider", answer
+        pattern.save(self.root / "slide.png")
+        result, requests, embeds = self.ask_with_responses(
+            [
+                self.zoom("S2"),
+                self.zoom("Z1", [0, 0, 50, 100], "call_2"),
+                "Recovered [S2].",
+            ],
+            two=True,
+            emitter=events,
         )
-        self.assertIn("segment 4 of 5 (60–85%) · `Review`", answer)
+        self.assertEqual(embeds, 1)
+        self.assertIn("[S2] Quarterly.pptx · slide 7", result)
+        self.assertIn("Zoomed (native tool)", result)
+        self.assertIn("[S2] · x 50–75% · y 0–100%", result)
+        updates = [item.args[0] for item in events.await_args_list]
+        self.assertTrue(all(u["type"] == "status" for u in updates))
+        self.assertEqual(
+            [u["data"]["done"] for u in updates], [False, False, False, False, True]
+        )
+        labels = [u["data"]["description"] for u in updates]
+        self.assertIn("Searching slides", labels[0])
+        self.assertIn("Reading slides 3, 7", labels[1])
+        self.assertIn("Zoom 1 of 2 · slide 7", labels[2])
+        self.assertIn("Zoom 2 of 2 · slide 7", labels[3])
+        self.assertNotIn("Juniper", str(updates))
+        self.assertNotIn("data:image", str(updates))
+        self.assertEqual([len(self.pictures(p)) for p in requests], [2, 3, 4])
+        first, second, last = requests
+        self.assertEqual(first["tools"][0]["function"]["name"], "zoom_slide")
+        self.assertEqual(first["tool_choice"], "auto")
+        available = second["tools"][0]["function"]["parameters"]["properties"]["view"][
+            "enum"
+        ]
+        self.assertEqual(available, ["S1", "S2", "Z1"])
+        self.assertNotIn("tools", last)
+        self.assertEqual(
+            [m["tool_call_id"] for m in last["messages"] if m["role"] == "tool"],
+            ["call_1", "call_2"],
+        )
+        self.assertIn("final inspection", str(last))
+        raw = base64.b64decode(self.pictures(last)[-1].split(",")[1])
+        expected = pattern.crop((90, 0, 135, 90)).resize(
+            (180, 360), Image.Resampling.LANCZOS
+        )
+        with Image.open(io.BytesIO(raw)) as im:
+            self.assertEqual(
+                (im.size, im.tobytes()), (expected.size, expected.tobytes())
+            )
+
+    def test_progress_closes_on_failure_and_does_not_block_answers(self):
+        events = AsyncMock()
+        out, _, _ = self.ask_with_responses([RuntimeError("secret")], emitter=events)
+        self.assertIn("failed", out)
+        self.assertTrue(events.await_args_list[-1].args[0]["data"]["done"])
+        self.assertNotIn("secret", str(events.await_args_list))
+        disconnected = AsyncMock(side_effect=RuntimeError("disconnected"))
+        out, _, _ = self.ask_with_responses(["Fine [S1]."], emitter=disconnected)
+        self.assertIn("Fine [S1]", out)
+
+    def test_two_rectangles_in_one_request(self):
+        batch = self.zoom()
+        batch["tool_calls"].extend(
+            self.zoom("S1", [0, 0, 45, 90], "call_2")["tool_calls"]
+        )
+        result, requests, embeds = self.ask_with_responses(
+            [batch, "Scanned text [S1]."], "Read slide 3"
+        )
+        self.assertEqual((len(requests), embeds), (2, 0))
+        self.assertEqual(len(self.pictures(requests[1])), 3)
+        self.assertNotIn("tools", requests[1])
+        self.assertIn("Scanned text [S1]", result)
+
+    def test_gateway_compatibility_and_budget(self):
+        action = '{"tool":"zoom_slide","view":"S1","box":[5,10,70,80]}'
+        for native, replies in [
+            (True, [SimpleNamespace(status_code=422), action, "OK [S1]"]),
+            (False, [action, "OK [S1]"]),
+        ]:
+            result, requests, embeds = self.ask_with_responses(replies, native=native)
+            self.assertEqual((len(requests), embeds), (len(replies), 1))
+            self.assertIn("Zoomed (JSON)", result)
+            self.assertIn("OK [S1]", result)
+            self.assertIn("JSON object", str(requests[-2]))
+            self.assertNotIn("tools", requests[-2])
+            self.assertEqual(len(requests[-1]["messages"]), 1)
+            self.assertEqual(len(self.pictures(requests[-1])), 2)
+        result, requests, _ = self.ask_with_responses(
+            [self.zoom(), self.zoom("Z1", ident="call_2"), self.zoom()]
+        )
+        self.assertEqual(len(requests), 3)
+        self.assertIn("unavailable zoom", result)
+
+    def test_rejected_tool_calls_never_leave_the_selected_slides(self):
+        for bad in [
+            self.zoom("S2"),
+            self.zoom("Z1"),
+            self.zoom("file:///secret"),
+            self.zoom(name="read_file"),
+            self.zoom(box=[-1, 0, 30, 70]),
+            self.zoom(box=[0, 0, 0.1, 0.2]),
+            self.zoom(box=[0, 0, 100, 100]),
+            self.zoom(box=[0, 0, 101, 100]),
+            self.zoom(box=[True, 0, 99, 90]),
+            self.zoom(box=[0, 0, float("nan"), 80]),
+            self.zoom(box=[50, 0, 30, 70]),
+            '{"tool":"zoom_slide","view":"S1","box":[0,0,20,20],"url":"secret"}',
+            {
+                "tool_calls": [
+                    {"id": "call", "function": {"name": "zoom_slide", "arguments": "{"}}
+                ]
+            },
+        ]:
+            out, requests, _ = self.ask_with_responses([bad])
+            self.assertEqual(len(requests), 1)
+            self.assertIn("invalid", out)
+            self.assertNotIn("secret", out)
+        out, requests, _ = self.ask_with_responses(
+            [self.zoom(), self.zoom(ident="call_2")]
+        )
+        self.assertEqual(len(requests), 2)
+        self.assertIn("repeated", out)
 
     def test_readability_fallback(self):
         text = "The thin connector lines are not clearly readable enough to correctly match elements of the diagram."
         answer, inputs, embeds = self.ask_with_responses([text, "To Archive [S1]."])
         self.assertEqual(embeds, 1)
         self.assertIn("To Archive [S1]", answer)
-        self.assertIn("Checked enlarged views", answer)
+        self.assertIn("Checked overlapping views", answer)
         first, second = inputs
-        self.assertIn("NEEDS_DETAIL", first[0]["text"])
         self.assertNotIn(text, str(second))
-        self.assertNotIn("Destination 14", str(first))
-        self.assertIn("Destination 14", str(second))
-        self.assertEqual(sum(p["type"] == "image_url" for p in second), 3)
+        self.assertEqual([len(self.pictures(p)) for p in inputs], [1, 3])
         self.assertIn("overlapping detail", str(second))
+        self.assertNotIn("tools", second)
 
     def test_targeted_retry_preserves_source_order(self):
         out, inputs, embeds = self.ask_with_responses(
@@ -247,25 +405,27 @@ class StandalonePipe(unittest.TestCase):
         self.assertNotIn("NEEDS_DETAIL", out)
         self.assertEqual(len(inputs), 2)
         labels = [
-            p["text"] for p in inputs[-1] if "overlapping detail" in p.get("text", "")
+            p["text"]
+            for p in inputs[-1]["messages"][0]["content"]
+            if "overlapping detail" in p.get("text", "")
         ]
         self.assertEqual(len(labels), 2)
         self.assertTrue(all("[S2] slide number 7" in label for label in labels))
-        self.assertEqual(sum(p["type"] == "image_url" for p in inputs[-1]), 4)
+        self.assertEqual(len(self.pictures(inputs[-1])), 4)
 
-    def test_uncertainty_stops_after_one_review(self):
+    def test_uncertainty_does_not_trigger_fabricated_matches(self):
         out, inputs, embeds = self.ask_with_responses(
             ["UNSUPPORTED. Arrowhead too faint.", "NEEDS_DETAIL [S1]"], two=True
         )
         self.assertEqual((len(inputs), embeds), (2, 1))
-        self.assertEqual(sum(p["type"] == "image_url" for p in inputs[-1]), 4)
+        self.assertEqual(len(self.pictures(inputs[-1])), 4)
         self.assertIn("still unclear", out)
-        self.assertIn("Geometry candidate", out)
+        self.assertNotIn("Geometry candidate", out)
         self.assertNotIn("NEEDS_DETAIL", out)
         out, inputs, _ = self.ask_with_responses(
             ["NEEDS_DETAIL [S1]", RuntimeError("secret")]
         )
-        self.assertIn("could not be checked", out)
+        self.assertIn("failed", out)
         self.assertNotIn("secret", out)
         self.assertEqual(len(inputs), 2)
 
@@ -277,6 +437,8 @@ class StandalonePipe(unittest.TestCase):
             "NEEDS_DETAIL [S9]",
             "No citation",
             "A guess [S2]",
+            SimpleNamespace(status_code=401),
+            SimpleNamespace(status_code=500),
         ]:
             with self.subTest(answer=answer):
                 _, inputs, embeds = self.ask_with_responses([answer])
@@ -285,9 +447,10 @@ class StandalonePipe(unittest.TestCase):
             ["UNSUPPORTED. Lines unreadable."], auto=False
         )
         self.assertEqual(len(inputs), 1)
-        self.assertNotIn("NEEDS_DETAIL", inputs[0][0]["text"])
+        self.assertNotIn("tools", inputs[0])
         _, inputs, embeds = self.ask_with_responses(
             ["UNSUPPORTED. Illegible."], "Zoom: Describe slide 3"
         )
         self.assertEqual((len(inputs), embeds), (1, 0))
         self.assertIn("overlapping detail", str(inputs[0]))
+        self.assertNotIn("tools", inputs[0])

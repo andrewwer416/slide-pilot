@@ -1,10 +1,8 @@
-"""Extract PowerPoint connector evidence at packaging time. No model calls."""
+"""Read PPTX slide order and prepare the optional Show connections report."""
 
 import math
 import posixpath
-import re
 import zipfile
-from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from xml.etree import ElementTree as ET
@@ -29,84 +27,6 @@ class Segment:
     refs: tuple = (None, None)
     arrows: tuple = (False, False)
     strip: bool = False
-    rgb: str = ""
-
-
-@dataclass(frozen=True)
-class Bar:
-    ident: str
-    box: tuple
-    axis: int  # 0 measures from the left, 1 from the top
-    cuts: tuple
-    labels: dict
-
-    def contact(self, point, other):
-        """Require an approach from outside a long edge, not a parallel line."""
-        a, c = self.axis, 1 - self.axis
-        if not self.box[a] <= point[a] <= self.box[a + 2]:
-            return None
-        if abs(other[c] - point[c]) < 0.5 * math.dist(point, other):
-            return None
-        for side, sign in ((0, -1), (2, 1)):
-            edge = self.box[c + side]
-            if abs(point[c] - edge) <= NODE_GAP and (other[c] - edge) * sign > max(
-                0, (point[c] - edge) * sign
-            ):
-                return ("left", "top", "right", "bottom")[c + side]
-        return None
-
-    def measure(self, point, edge):
-        """Locate a terminal on the bar without assuming evenly spaced labels."""
-        a = self.axis
-        start, stop = self.box[a], self.box[a + 2]
-        pos = point[a]
-
-        def percent(x):
-            return round(100 * (x - start) / (stop - start), 2)
-
-        result = {
-            "edge": edge,
-            "from": ("left", "top")[a],
-            "position_pct": percent(pos),
-        }
-        if self.cuts:
-            if any(abs(pos - cut) <= JOIN for cut in self.cuts):
-                result["note"] = "on or near a divider"
-                return result, None
-            index = bisect_right(self.cuts, pos)
-            lo = self.cuts[index - 1] if index else start
-            hi = self.cuts[index] if index < len(self.cuts) else stop
-            result.update(
-                interval=index + 1,
-                interval_count=len(self.cuts) + 1,
-                interval_pct=[percent(lo), percent(hi)],
-            )
-            # A box spanning two intervals cannot name either one reliably.
-            matches = [
-                (box, label)
-                for box, label in self.labels.values()
-                if lo - JOIN <= box[a] and box[a + 2] <= hi + JOIN
-            ]
-            bounds = list(self.box)
-            bounds[a], bounds[a + 2] = lo, hi
-        else:
-            # Without actual dividers, only report direct alignment. Never
-            # extrapolate a label's range halfway to the neighboring label.
-            matches = [
-                (box, label)
-                for box, label in self.labels.values()
-                if box[a] <= pos <= box[a + 2]
-            ]
-            result["note"] = "label alignment only, boundaries unknown"
-            bounds = None
-        if len(matches) == 1:
-            box, result["label"] = matches[0]
-            return result, bounds or box
-        if matches:
-            result["note"] = "multiple possible labels"
-        elif not self.cuts:
-            result["note"] = "no aligned label or measured interval"
-        return result, bounds
 
 
 def slides(pptx):
@@ -182,36 +102,13 @@ def _bounds(points):
     return min(x), min(y), max(x), max(y)
 
 
-def _bar_shape(shape, props, kind, pt, box):
-    """Only long, axis-aligned rectangles can supply reliable bar edges."""
-    if kind not in {"rect", "roundRect", "round1Rect", "round2SameRect"}:
-        return False
-    short, long = sorted((box[2] - box[0], box[3] - box[1]))
-    if short <= 6 or long < max(90, 3 * short):
-        return False
-    text = shape.find("./{*}nvSpPr/{*}cNvSpPr")
-    if text is not None and text.get("txBox") in ("1", "true"):
-        return False
-    if (
-        props.find("{*}noFill") is not None
-        and props.find("./{*}ln/{*}noFill") is not None
-    ):
-        return False
-    origin = pt(0, 0)
-    return all(
-        min(abs(v - u) for v, u in zip(origin, corner)) < 0.5
-        for corner in (pt(1, 0), pt(0, 1))
-    )
-
-
 def _collect(root, dims, native):
     """Skip invisible objects and use only labels also found in rendered text."""
     nodes, lines, heads = {}, [], []
-    rectangles = set()
     strips = []
     tree = root.find("./{*}cSld/{*}spTree")
     if tree is None or min(dims) <= 0:
-        return nodes, lines, heads, rectangles
+        return nodes, lines, heads
     scale = EDGE / max(dims)
     visible = "".join(native.casefold().split())
 
@@ -239,12 +136,7 @@ def _collect(root, dims, native):
                 mark = props.find("./{*}ln/{*}" + tag)
                 arrows.append(mark is not None and mark.get("type") in ARROWS)
             if math.dist(start, end) > JOIN:
-                color = props.find("./{*}ln/{*}solidFill/{*}srgbClr")
-                rgb = (
-                    color.get("val", "") if color is not None and not len(color) else ""
-                )
-                rgb = rgb.upper() if re.fullmatch("[0-9a-fA-F]{6}", rgb) else ""
-                lines.append(Segment((start, end), tuple(refs), tuple(arrows), rgb=rgb))
+                lines.append(Segment((start, end), tuple(refs), tuple(arrows)))
             continue
         box = _bounds([pt(0, 0), pt(0, 1), pt(1, 0), pt(1, 1)])
         x, y, r, b = box
@@ -281,70 +173,11 @@ def _collect(root, dims, native):
             heads.append((pt(0.5, 1), pt(0.5, 0)))
         elif ident and min(r - x, b - y) > 4:
             nodes[ident] = (box, label[:150])
-            if _bar_shape(shape, props, kind, pt, box):
-                rectangles.add(ident)
-    # A lone narrow rectangle could just be a border. Limit strips to
-    # diagrams that contain line or arrow objects or a possible divided bar.
-    if lines or heads or rectangles:
+    # A lone narrow rectangle could just be a border. Only include strips in
+    # diagrams with line or arrow objects, and require a terminal arrow below.
+    if lines or heads:
         lines.extend(Segment(strip, strip=True) for strip in strips)
-    return nodes, lines, heads, rectangles
-
-
-def _bar_layouts(nodes, lines, rectangles):
-    """Separate cross-bar dividers from connector strokes before joining lines."""
-    bars, dividers = [], set()
-    labeled = {k: v for k, v in nodes.items() if v[1]}
-    for ident in sorted(rectangles):
-        box, _ = nodes[ident]
-        a = int(box[3] - box[1] > box[2] - box[0])
-        c = 1 - a
-        start, stop = box[a], box[a + 2]
-        near, far = box[c], box[c + 2]
-        tolerance = min(NODE_GAP, max(JOIN, 0.15 * (far - near)))
-        cuts = []
-        for i, line in enumerate(lines):
-            if any(line.arrows) or any(line.refs):
-                continue
-            p, q = line.points
-            u, v = sorted((p[c], q[c]))
-            x = (p[a] + q[a]) / 2
-            if (
-                abs(p[a] - q[a]) <= JOIN
-                and abs(u - near) <= tolerance
-                and abs(v - far) <= tolerance
-                and start + JOIN < x < stop - JOIN
-            ):
-                cuts.append(x)
-                dividers.add(i)
-        labels = {
-            k: (b, label)
-            for k, (b, label) in labeled.items()
-            if k != ident
-            and start - JOIN <= b[a]
-            and b[a + 2] <= stop + JOIN
-            and near <= (b[c] + b[c + 2]) / 2 <= far
-            and b[c + 2] - b[c] <= max(2 * (far - near), 60)
-        }
-        # A long button or a single ordinary text box is not a segmented bar.
-        if not cuts and (
-            len(labels) < 2
-            or max(b[a] for b, _ in labels.values())
-            < min(b[a + 2] for b, _ in labels.values())
-        ):
-            continue
-        unique = []
-        for cut in sorted(cuts):
-            if not unique or cut - unique[-1] > JOIN:
-                unique.append(cut)
-        bar = Bar(ident, box, a, tuple(unique), labels)
-        # A title banner may also contain several labels. With no dividers,
-        # require at least one incoming stroke before treating it as a bar.
-        if cuts or any(
-            bar.contact(*line.points) or bar.contact(*reversed(line.points))
-            for line in lines
-        ):
-            bars.append(bar)
-    return bars, dividers
+    return nodes, lines, heads
 
 
 def _node_labels(nodes):
@@ -446,9 +279,6 @@ def _joins(lines):
         if lines[i].arrows[k] or lines[j].arrows[m] or lines[j].refs[m]:
             blocked.add(here)
             continue
-        if lines[i].rgb and lines[j].rgb and lines[i].rgb != lines[j].rgb:
-            blocked.add(here)
-            continue
         # Two parallel strands ending side-by-side do not form a U-turn.
         p, q = lines[i].points[k], lines[j].points[m]
         a, b = lines[i].points[1 - k], lines[j].points[1 - m]
@@ -460,42 +290,22 @@ def _joins(lines):
     return adjacent, blocked
 
 
-def _bar_end(bars, ref, p, other):
-    matches = []
-    for bar in bars:
-        if ref and ref != bar.ident and ref not in bar.labels:
-            continue
-        edge = bar.contact(p, other)
-        if edge:
-            matches.append((bar, edge))
-    if len(matches) == 1:
-        bar, edge = matches[0]
-        return bar.measure(p, edge)
-    return None
-
-
 def trace(root, dims, native):
-    nodes, lines, heads, rectangles = _collect(root, dims, native)
+    nodes, lines, heads = _collect(root, dims, native)
     if not lines:
         return None
     if len(lines) > 2000 or len(nodes) > 4000:
         return {"segments": len(lines), "paths": [], "skipped": len(lines)}
-    # Keep native label centers for crop selection when OCR misses small print.
+    # Keep native label centers for report ordering when OCR misses small print.
     # They are never interpreted as connections or added to the search index.
     centers = [
         [label, round((x + r) / 2), round((y + b) / 2)]
         for (x, y, r, b), label in nodes.values()
         if label
     ]
-    bars, dividers = _bar_layouts(nodes, lines, rectangles)
-    lines = [line for i, line in enumerate(lines) if i not in dividers]
-    # Do not merge several overlaid segment names into one endpoint label.
-    for bar in bars:
-        nodes.pop(bar.ident)
     nodes = _node_labels(nodes)
     adjacent, blocked = _joins(lines)
     paths = []
-    landings = []
     seen = set()
     skipped = 0
     ignored = 0
@@ -505,12 +315,10 @@ def trace(root, dims, native):
             continue
         i, k = start
         points = []
-        colors = set()
         has_strip = False
         while i not in seen:
             seen.add(i)
             has_strip |= lines[i].strip
-            colors.add(lines[i].rgb)
             points.extend([lines[i].points[k], lines[i].points[1 - k]])
             end = i, 1 - k
             if end not in adjacent:
@@ -520,11 +328,12 @@ def trace(root, dims, native):
         if start in blocked or end in blocked:
             skipped += parts
             continue
+        if parts == 1 and has_strip and not heads:
+            ignored += 1
+            continue
         labels = []
         boxes = []
         arrows = []
-        contacts = []
-        terminals = []
         attached = len(points) == 2
         for i, k in (start, end):
             line = lines[i]
@@ -535,43 +344,18 @@ def trace(root, dims, native):
                 p = tips[0]
                 attached = False
             arrows.append(marked or len(tips) == 1)
-            terminals.append(p)
-            contacts.append(_bar_end(bars, line.refs[k], p, other))
             node = _resolve(line.refs[k], p, other, nodes)
-            if node and not contacts[-1]:
-                box, label, direct = node
-                attached = attached and direct
-                boxes.extend([box[:2], box[2:]])
-                labels.append(label)
-            else:
-                labels.append(None)
-        if sum(bool(c) for c in contacts) == 1:
-            side = 0 if contacts[0] else 1
-            landing, bounds = contacts[side]
-            if bounds:
-                boxes.extend([bounds[:2], bounds[2:]])
-            if labels[1 - side]:
-                landing["element"] = labels[1 - side]
-            else:
-                # A measured termination is useful even without a named source.
-                landing["other_end_pct_xy"] = [
-                    round(100 * v * max(dims) / (d * EDGE), 2)
-                    for v, d in zip(terminals[1 - side], dims)
-                ]
-            if len(colors) == 1 and "" not in colors:
-                landing["stroke_rgb"] = colors.pop()
-            landings.append(
-                {
-                    "landing": landing,
-                    "parts": parts,
-                    "box": [round(x) for x in _bounds(points + terminals + boxes)],
-                }
-            )
-            continue
-        if parts == 1 and has_strip and not heads:
-            ignored += 1
-            continue
-        if not all(labels) or labels[0] == labels[1] or (has_strip and not any(arrows)):
+            if not node:
+                break
+            box, label, direct = node
+            attached = attached and direct
+            boxes.extend([box[:2], box[2:]])
+            labels.append(label)
+        if (
+            len(labels) != 2
+            or labels[0] == labels[1]
+            or (has_strip and not any(arrows))
+        ):
             skipped += parts
             continue
         if arrows == [True, False]:
@@ -590,11 +374,6 @@ def trace(root, dims, native):
         )
     return {
         "segments": len(lines) - ignored,
-        **(
-            {"bars": len(bars), "dividers": len(dividers), "landings": landings}
-            if bars
-            else {}
-        ),
         "centers": centers,
         "paths": paths,
         "skipped": skipped + len(lines) - len(seen),

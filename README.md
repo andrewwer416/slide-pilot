@@ -13,48 +13,43 @@ Slide Pilot appears in your existing Open WebUI model picker as a [Pipe Function
 
 Tested on Open WebUI v0.13.4-slim using simulated upstream model responses. Other releases may change the UI or internal Python APIs. In that version the browser console sometimes reported `f.set is not a function` after a successful import. Reloading showed the saved Function.
 
-## Read diagrams with thin or multi-piece arrows
+## Let the vision model inspect the image
 
-Ask the question normally. The Open WebUI Pipe uses focused crops and up to 12 connector records per slide on the first read. With **AUTO_ZOOM** enabled (the default), the model can request a closer look. The Pipe also recognizes common readability complaints such as “thin connector lines are not clearly readable.” This signal can miss uncertainty or trigger a retry unnecessarily. It cannot detect a confidently wrong answer.
+Ask the question normally. With **AUTO_ZOOM** enabled, the Pipe retrieves the slides once and sends one overview per slide. The model can answer immediately or call `zoom_slide` with a rectangle it chooses. It can request a second region on either slide or look further inside its first crop. Each crop uses the original stored render. Both PowerPoint and PDF use the same tool. The visual prompt contains the question, slide identifiers, images and tool instructions. It excludes inferred diagram relationships.
 
-When visual detail is unclear the Pipe makes **at most one additional vision call**. It reuses the same slides and citation numbers, supplies overlapping views and expands the connector list to up to 30 records per reviewed slide. The second call contains at most four images. It does not repeat embedding search. The response says which sources received enlarged views. When the result is still inconclusive, the Pipe shows the inspected slides, relevant paths among the top three records and matching bar positions among the top 30. Check geometry candidates against the original.
+**What users see.** The [live status](docs/zoom-live.png) shows search, reading and each zoom in the current chat. Expand [Slide inspection details](docs/zoom-details.png) beneath the answer to see which regions the model inspected. The screenshots show a real Open WebUI session with a simulated provider. Slide Pilot runs the zoom tool inside the Pipe and reports it through [Open WebUI status events](https://docs.openwebui.com/features/extensibility/plugin/development/reserved-args/). It needs no additional Open WebUI Tool or MCP server. A client without a live event connection still receives the final inspection details.
 
-A missing fact or disagreement alone does not request a closer look. Disable **AUTO_ZOOM** in the Function's Valves to cap normal questions at one vision call. The explicit commands below remain available for troubleshooting.
-
-To update an existing installation, copy the updated packaging files, including `connectors.py`, into the project. Keep your Dockerfile, `pilot.sh`, `.env`, `decks/` and `data/`. Rerun the same packaging command with the **same ID**. For example, if your original ID was `slide_pilot_vision`, run the following.
+**How to update.** Copy the updated packaging files into the project. Keep your working Dockerfile, `pilot.sh`, `.env`, `decks/` and `data/`. Rerun your existing packaging command with the **same ID**. For example, if your current ID is `slide_pilot_vision`, run the following.
 
 ```sh
 sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"
 ```
 
-The packager reads the original PPTX objects again and reuses cached renders and embeddings when the deck, settings and package ID are unchanged. A missing cache or changed input can require fresh provider calls. In **Admin Panel → Functions**, disable the existing Function, replace its code with the contents of `data/packages/slide_pilot_vision.py`, save, check Valves and private access, then enable it. Use your own ID for the filename.
+The packager reuses cached renders and embeddings when the deck, settings and package ID are unchanged. Missing caches or changed inputs can require fresh provider calls. In **Admin Panel → Functions**, disable the existing Function, replace its code with the contents of `data/packages/slide_pilot_vision.py`, save, review Valves and private access, then enable it. Substitute your own ID in the filename. Start a new chat.
 
-Test with the following prompts, substituting the exact filename, slide number and labels from your presentation.
+### Verify visual tool use
 
-| Prompt | What it checks |
+Use a real filename and slide number from `List decks`. Try `In routing.pptx slide 2, use zoom_slide to enlarge the area around Saffron before answering. Where does a label mismatch go?` A pinned question bypasses search. Look for a zoom event and check the region in **Slide inspection details**. Repeat without the instruction to zoom to test whether the model chooses the tool on its own.
+
+| What you see | What happened |
 |---|---|
-| `Show connections in routing.pptx slide 2 for Saffron` | Lists up to 30 paths and bar positions from the package, prioritizing named labels. Slide Pilot calls neither model. |
-| `In routing.pptx slide 2, where does Saffron route a label mismatch?` | Bypasses search, sends the overview and a focused detail where possible, and includes up to 12 connector records for the vision model. |
-| `Zoom: In routing.pptx slide 2, where does Saffron route a label mismatch?` | Sends an overview and two overlapping crops of one slide, even if no labels matched. This uses three images in one vision call. |
-| `Keywords: At Canyon depot, where does Saffron route a label mismatch?` | Skips the query embedding for this turn. Repeat without the prefix to compare the slides selected by hybrid search. |
+| Zoomed (native tool) | The provider returned a function call. The Pipe cropped the selected pixels and supplied them to the next vision request. |
+| Zoomed (JSON) | The model requested a crop through a structured reply. The Pipe used the same local crop operation. |
+| Checked overlapping views | The model reported unreadable detail without choosing a region. The Pipe tried one final read using overlapping halves. |
+| No zoom shown | The model answered or abstained without requesting a crop. Check **AUTO_ZOOM** if you expected one. |
 
-[See the actual close-up supplied to the vision model in a three-segment test](docs/connector-detail.png). This test uses a modified synthetic diagram with the same labels as the demo.
+- **Cost.** At most two crops, three vision requests and four images per request. Rejected requests count toward this limit. The Pipe never repeats embedding search during zoom. Disable **AUTO_ZOOM** for one vision call with an overview and an OCR-based crop when available.
+- **Gateway compatibility.** The default **NATIVE_TOOLS** offers an OpenAI-compatible function. On an HTTP 400 or 422 response to a request with the tool format, the Pipe can retry in JSON mode within the request budget. Set **NATIVE_TOOLS** off to start directly in JSON mode if your provider rejects or silently ignores tools. The model must be able to follow the selected format.
+- **Coordinates.** The model specifies `view` (`S1`, `S2` or an earlier `Z1`) and `box` (left, top, right, bottom, as percentages of that view). The inspection details always report percentages of the full slide. The Pipe rejects unknown views, out-of-bounds boxes, tiny or repeated crops, and arbitrary tool names. It accepts no paths, URLs or code.
+- **Limits.** Enlarging a crop can preserve detail lost in the overview. It cannot recover detail missing from the stored 2400-pixel render. A model can still select the wrong area or answer incorrectly without zooming. Verify important claims against the original. See [evaluation cases](EVALUATION.md).
 
-**How to interpret the report**
+### Manual controls
 
-An **Attached** record uses [PowerPoint start](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.startconnection) and [end](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.endconnection) references to two labeled objects. A **Geometry candidate** is a hypothesis. The packager checks for nearby endpoints and traces unambiguous chains of straight pieces, including pieces drawn in reverse. It can recognize separate, aligned triangular tips. The extractor keeps interior crossings separate and leaves ambiguous joins unresolved. Without an identifiable arrowhead the line has no known direction. A connection alone does not establish what the relationship means.
-
-Use the original PPTX for editable shapes. Flattened pictures, PDFs, freeforms, wide gaps, unlabeled endpoints and some group layouts may provide only visual evidence. The report is partial. Confirm candidate paths against the original diagram, especially when there are overlapping lines. If Inkling abstains, the response includes the filenames and slide numbers it inspected.
-
-### Match elements to segments of a bar
-
-Ask normally, for example `In handoffs.pptx slide 1, which segment of the bar does each component connect to?` The Pipe automatically supplies bar positions to the vision model when available. Slide Pilot computes them during packaging without additional model calls. Extraction totals stay out of the vision prompt.
-
-- For a long horizontal or vertical rectangle, Slide Pilot looks for straight dividers across the bar or separate labels overlaid on it. It traces pieces of a line to the edge, even without an arrowhead or an explicit binding.
-- **Bar position** gives the endpoint as a percentage of the bar's length from the left or top. Detected dividers define the numbered intervals, which can have different widths. A line at a divider stays unassigned. With labels alone, the report marks alignment and leaves the interval unknown.
-- Use `Show connections in handoffs.pptx slide 1` to see measurements directly. The packaging log also gives totals across the package when native lines are present. If the report shows no bar positions, check whether the bar and lines are editable shapes. Very short bars, wide gaps, branches, rotated shapes, labels embedded in one text box and incomplete dividers can prevent or distort matches.
-
-**Optional check.** [handoffs.pptx](tests/handoffs.pptx) is an editable synthetic test slide. It stays out of your package unless you copy it into `decks/` before packaging. It has 15 connector pieces and four dividers. Expect five bar positions. Alder reaches Build at 30%, Birch reaches Design at 7%, Dahlia reaches Release at 92.5% and Elm reaches Review at 71.5%. Cedar ends at the 40% divider between Build and Test and should remain unassigned.
+| Prompt | Effect |
+|---|---|
+| `Zoom: In routing.pptx slide 2, where does Saffron route a label mismatch?` | Forces an overview and two overlapping halves in one request on a single slide. Use a normal question for model-directed zoom. |
+| `Keywords: At Canyon depot, where does Saffron route a label mismatch?` | Skips the query embedding for this turn. Visual tools remain available. |
+| `Show connections in routing.pptx slide 2 for Saffron` | Only this explicit diagnostic displays native PowerPoint connector candidates. It uses neither model. Geometry matches are partial and require verification. The bar classifier has been removed. |
 
 ## Keep the slides private
 
@@ -143,6 +138,6 @@ sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"
 
 LibreOffice renders PowerPoints during packaging. Native text, OCR labels and coordinates, lossless WebP slide images and optional vectors are saved together. The generated Function combines [pipe.py](pipe.py) and [slide_core.py](slide_core.py) with a compressed data literal. Open WebUI needs Pillow with WebP support, SQLite FTS5 and the built-in Function APIs. There is no runtime PowerPoint conversion, OCR service or tool server.
 
-The Pipe uses the last user message. It searches with BM25 and optional vector similarity, then sends up to two overviews and targeted crops in the first vision request. Set `TOP_SLIDES` to 1 to reduce input size. Explicit slide numbers bypass search, including embeddings. To compare two slides try `Compare the arrows on slides 2 and 3 in flows.pptx`. A valid citation indicates which slide was supplied. Verify the answer against the original diagram.
+The Pipe uses the last user message. It searches with BM25 and optional vector similarity, then sends up to two overviews in the first vision request by default. Set `TOP_SLIDES` to 1 to reduce input size. Explicit slide numbers bypass search, including embeddings. To compare two slides try `Compare the arrows on slides 2 and 3 in flows.pptx`. A valid citation indicates which slide was supplied. Verify the answer against the original diagram.
 
 Start with a small collection. The full snapshot lives in Function source and is decoded in server memory. Large decks may hit browser, proxy, database or memory limits. For an unlabeled diagram or a keyword miss, ask by exact filename and slide number. If `List decks` works but visual reading fails, check the exact vision model ID, user access and multimodal input support. The existing server must be able to reach that model.
