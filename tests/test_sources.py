@@ -379,6 +379,102 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
                 b.crop((0, 0, 960, 200)).tobytes(),
             )
 
+    async def test_closer_look_in_prose_and_rejected_views_recover_on_the_same_slide(
+        self,
+    ):
+        self.folder()
+        self.provider.side_effect = [
+            self.tool({}),
+            self.reply(
+                "Some items are visible [S1]. PRIVATE exact boundaries cannot be verified. The key needs a closer look at the clipped right-hand labels."
+            ),
+            NS(status_code=400, body=b"unspecified SECRET"),
+            self.reply(
+                "PARTIAL_ANSWER\nDETAIL [80,40,100,65]\nOne value is still clipped."
+            ),
+            self.reply("Resolved both values [S1]."),
+        ]
+        result = await self.ask()
+        self.assertIn("Resolved both values", result)
+        self.assertIn("full coverage", result)
+        self.assertIn("HTTP 400", result)
+        self.assertIn("single image · overview + close-up [40, 0, 100, 100]%", result)
+        self.assertIn("detail 2", result)
+        self.assertIn("source region [76.0, 36.0, 100, 69.0]%", result)
+        self.assertEqual([len(self.sent_images(i)) for i in range(1, 5)], [1, 3, 1, 2])
+        self.assertNotIn("PRIVATE", result + str(self.provider.await_args_list))
+        self.assertNotIn("SECRET", result + str(self.provider.await_args_list))
+        with self.decode_image(self.sent_images(3)[0]) as panel:
+            self.assertLessEqual(max(panel.size), 2400)
+            self.assertGreater(panel.getpixel((20, 20))[0], 230)
+            self.assertGreater(panel.getpixel((900, 20))[2], 230)
+            self.assertGreater(panel.getpixel((20, 520))[0], 230)
+            self.assertGreater(panel.getpixel((panel.width - 10, 520))[2], 230)
+
+    async def test_high_can_turn_a_text_request_for_detail_into_a_read(self):
+        self.provider.side_effect = [
+            self.reply("The layout needs a closer look. I can read one label."),
+            self.reply("Now visible [S1]."),
+        ]
+        result = await self.ask()
+        self.assertIn("Now visible", result)
+        self.assertIn("closer look requested during text review", result)
+        self.assertEqual(len(self.sent_images()), 1)
+
+    async def test_unknown_rejection_without_a_clear_side_keeps_whole_page(self):
+        self.provider.side_effect = [
+            self.tool({}),
+            self.reply("PARTIAL_ANSWER\nDETAIL OVERLAP\nBoth sides are clipped."),
+            NS(status_code=422, body=b"SECRET"),
+            self.reply("Recovered [S1]."),
+        ]
+        result = await self.ask()
+        self.assertIn("Recovered", result)
+        self.assertIn("single whole page", result)
+        self.assertEqual(self.provider.await_count, 4)
+        with self.decode_image(self.sent_images()[0]) as page:
+            self.assertEqual(page.size, (3200, 1600))
+
+    async def test_rejected_zoom_obeys_non_retriable_failures_and_keeps_findings(self):
+        for status, reason in [
+            (401, b"secret"),
+            (429, b"secret"),
+            (400, b"content policy"),
+        ]:
+            with (
+                self.subTest(status=status),
+                patch.object(self.m, "source_image", return_value="image"),
+            ):
+                self.provider.reset_mock()
+                self.provider.side_effect = [
+                    self.tool({}),
+                    self.reply(
+                        "PARTIAL_ANSWER\nDETAIL [60,30,90,70]\nSupported fact [S1]."
+                    ),
+                    NS(status_code=status, body=reason),
+                ]
+                result = await self.ask()
+                self.assertIn("Supported fact", result)
+                self.assertNotIn("secret", result)
+                self.assertEqual(self.provider.await_count, 3)
+
+    def test_closer_look_requests_and_caveats(self):
+        for text in (
+            "I can identify the groups. A closer look is needed to verify the match.",
+            "The numbers have poor contrast. I would need a closer view.",
+            "One value is certain. The key needs a closer look.",
+        ):
+            partial, needed, _, _ = pipe.detail_signal(text)
+            self.assertTrue(needed)
+            self.assertIn(text, partial)
+        for text in (
+            "A closer look shows that both totals match.",
+            "No closer look is needed. The answer is 42.",
+            "I don't need a closer look. It's 42.",
+            "Blue [S1]. The caption is clipped.",
+        ):
+            self.assertFalse(pipe.detail_signal(text)[1], text)
+
     async def test_repeat_opens_pair_then_rejected_payload_uses_whole_source(self):
         self.provider.side_effect = [
             self.tool({"resolution": 1600}),

@@ -1,4 +1,4 @@
-# Slide Pilot 3.1.3 for Open WebUI
+# Slide Pilot 3.1.4 for Open WebUI
 
 Slide Pilot exposes one chat model. Inkling reads the selected text first and calls `render_slide_region` when it needs visual evidence. An ordinary title lookup can finish without rendering a single image. Search still uses Nemotron text and image embeddings when enabled.
 
@@ -149,7 +149,9 @@ If you see **Invalid slide render request. Only the selected pages can be inspec
 
 With a PDF source, High keeps the newest close-up available for the next focused read on that slide. The effort summary shows each region as left, top, right and bottom percentages from the upper left. **Retained** means Inkling received both close-ups together with a complete page rendered at up to 4,800 pixels. Previous model guesses stay out of the prompt.
 
-When Inkling requests `DETAIL OVERLAP`, repeats a crop or reports a relevant cutoff with a retry remaining, **full coverage** sends the overview and two overlapping source views. They span the page from left to right on a landscape slide or top to bottom on a portrait page. The central 20% appears in both. These views can increase processing time. If the gateway rejects the three-image payload for image count, size or context length, the Pipe tries one whole-page image within the same deadline. A cutoff first reported on the last allowed pass cannot trigger another read.
+High recognizes requests such as “I need a closer look” in a longer reply, even if Inkling omits the tool marker. When Inkling requests `DETAIL OVERLAP`, repeats a crop or reports a relevant cutoff with a retry remaining, **full coverage** sends the overview and two overlapping source views. They span the page from left to right on a landscape slide or top to bottom on a portrait page. The central 20% appears in both. A later request with new coordinates can zoom further into that same slide.
+
+If the provider rejects a multi-image detail pass with a generic HTTP 400 or 422 or reports an input limit, the Pipe retries that pass once with one image. **Overview + close-up** means it combined the overview and the requested region or identifiable clipped edge into a single PNG. Gray space separates the two views. Without a clear location it uses one complete page. These retries share the High deadline. Authentication, authorization, rate limits and explicit content filtering do not trigger this fallback. Check the subsequent status in the effort summary to see whether the retry succeeded. A cutoff first reported on the last allowed pass cannot trigger another detail pass.
 
 To update a 3.1 folder installation, run `sh package.sh --code-only --folder --id slide_pilot_vision --name "Slide Pilot Vision"` using the existing ID. Replace only the chat Pipe code and keep your current Valves. The existing library, mounted files and embeddings stay in place.
 

@@ -1,7 +1,7 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 3.1.3
+version: 3.1.4
 """
 
 import asyncio
@@ -1406,12 +1406,14 @@ def ranked_result(answer):
 
 
 DETAIL_HINT = (
-    "If evidence needed for this question is present but too fine to verify, begin with "
+    "You can inspect the source again. If a closer look could resolve part of the question, request it now "
+    "instead of suggesting that the user zoom in. Begin with "
     "PARTIAL_ANSWER if you can support some findings, otherwise NEED_MORE. "
     "Then request a closer look on a separate line using DETAIL [left,top,right,bottom] "
     "in percentages (0 to 100, origin top left) of the WHOLE slide, or DETAIL alone for the whole area. "
     "Include the full span of the relevant features, including both ends. "
-    "If a close-up cuts off any needed feature, use DETAIL OVERLAP to see both sides together. "
+    "If a close-up cuts off a needed feature and its location is uncertain, use DETAIL OVERLAP to see both sides. "
+    "After overlapping views, use precise coordinates for any smaller area that still needs inspection. "
     "Follow with the supported findings and the specific uncertainty. "
     "Never request detail for absent evidence or an unrelated caveat. "
 )
@@ -1424,6 +1426,17 @@ DETAIL_LINE = re.compile(
 CLIPPED_VIEW = re.compile(
     r"\b(?:cut[ -]?off|clipped|cropped (?:out|off)|truncated|"
     r"(?:outside|beyond) (?:the )?(?:(?:supplied|provided|current|detail) )?(?:crop|view|detail|frame))\b",
+    re.I,
+)
+
+# A direct request for another view can follow several sentences of findings.
+# Mere mentions such as "a closer look shows..." do not constitute requests.
+VIEW_REQUEST = re.compile(
+    r"\b(?:needs?|require[sd]?|would benefit from|please (?:provide|show|give me))\s+"
+    r"(?:(?:an?|the|one|much|even|another|still)\s+){0,3}"
+    r"(?:closer (?:look|view|inspection)|zoom(?:ed[ -]in)? (?:view|image)|"
+    r"higher[ -]resolution (?:view|image|render)|close[ -]?up)\b|"
+    r"\b(?:closer (?:look|view|inspection)|close[ -]?up) (?:is|would be) (?:needed|required)\b",
     re.I,
 )
 
@@ -1444,7 +1457,7 @@ def detail_signal(answer):
     match = DETAIL_LINE.search(answer)
     if (
         match
-        and match.start() < 100
+        and (match.start() < 100 or match[1])
         and (
             ranked_result(answer)[0] != "Answer"
             or match[1]
@@ -1477,7 +1490,15 @@ def detail_signal(answer):
     status, _ = ranked_result(answer)
     plain = answer.replace("’", "'").strip("* ")
     clipped = bool(CLIPPED_VIEW.search(plain))
-    limited = clipped or bool(VISUAL_LIMIT.search(plain))
+    requested = any(
+        not re.search(
+            r"\b(?:no|not|never|without|\w+n't)\s+$", plain[: m.start()], re.I
+        )
+        for m in VIEW_REQUEST.finditer(plain)
+    )
+    if status == "Answer" and requested:
+        return "PARTIAL_ANSWER\n" + answer, True, None, clipped
+    limited = requested or clipped or bool(VISUAL_LIMIT.search(plain))
     if (
         clipped
         and status == "Answer"
@@ -1595,6 +1616,63 @@ def detail_parts(question, overview, views, can_retry):
     return parts
 
 
+def compact_detail(overview, focus, edge):
+    """Fit context and one source close-up into one bounded PNG for a strict gateway."""
+
+    def open_png(url):
+        return Image.open(
+            io.BytesIO(base64.b64decode(url.split(",", 1)[1], validate=True))
+        )
+
+    bounds, url = focus
+    gap = max(8, edge // 128)
+    with open_png(overview) as page, open_png(url) as detail:
+        # Keep original aspect ratios and a visible gap between the two views.
+        stack = detail.width >= detail.height
+        page.thumbnail(
+            (edge, edge // 5) if stack else (edge // 5, edge), Image.Resampling.LANCZOS
+        )
+        dx, dy = (0, page.height + gap) if stack else (page.width + gap, 0)
+        detail.thumbnail((edge - dx, edge - dy), Image.Resampling.LANCZOS)
+        width, height = (
+            max(page.width, dx + detail.width),
+            max(page.height, dy + detail.height),
+        )
+        with Image.new("RGB", (width, height), (95, 95, 95)) as panel:
+            panel.paste(page, (0, 0))
+            panel.paste(detail, (dx, dy))
+            out = io.BytesIO()
+            panel.save(out, "PNG")
+    orientation = "above" if stack else "to the left of"
+    caption = (
+        f"One image contains two views of [S1] separated by gray space. The complete slide is {orientation} "
+        f"the enlarged area. Its [left,top,right,bottom] bounds in whole-slide percentages are {bounds}."
+    )
+    return caption, "data:image/png;base64," + base64.b64encode(out.getvalue()).decode()
+
+
+def coverage_focus(views, box, response):
+    """Select an existing panel only when the requested location is unambiguous."""
+    if box:
+        x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        matches = [
+            v for v in views if v[0][0] <= x <= v[0][2] and v[0][1] <= y <= v[0][3]
+        ]
+        if len(matches) == 1:
+            return matches[0]
+    # Keep only a direction next to a clipping report. Never forward model prose.
+    edges = set()
+    for match in CLIPPED_VIEW.finditer(response):
+        nearby = response[max(0, match.start() - 45) : match.end() + 45].casefold()
+        edges.update(re.findall(r"\b(left|right|top|bottom)\b", nearby))
+    if len(edges) == 1:
+        axis = ("left", "top", "right", "bottom").index(edges.pop())
+        matches = [v for v in views if v[0][axis] == (0 if axis < 2 else 100)]
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
 class SourceReview:
     """Keep pixels, never hypotheses, for one candidate and one turn."""
 
@@ -1671,7 +1749,9 @@ class SourceReview:
             bounds = percent_bounds(region)
             if bounds == [0, 0, 100, 100]:
                 box = None
-        if clipped or (box and tuple(bounds) in self.seen):
+        if (clipped and (not box or not self.overlap_sent)) or (
+            box and tuple(bounds) in self.seen
+        ):
             return await self.overlap()
         if not box:
             if self.full or (self.previous and not self.overlap_sent):
@@ -1694,6 +1774,38 @@ class SourceReview:
             )
         self.previous = current
         return label, views
+
+    async def single_image(
+        self, question, views, box, response, can_retry, count_limit
+    ):
+        # A focused request can contain an earlier close-up. Prefer the newest one.
+        focus = views[-1] if views[-1] is self.previous else None
+        if not focus and CLIPPED_VIEW.search(response):
+            focus = coverage_focus(views, box, response)
+        if focus:
+            edge = min(2400, self.first_edge)
+            try:
+                caption, panel = await asyncio.to_thread(
+                    compact_detail, self.overview, focus, edge
+                )
+            except (ValueError, OSError):
+                raise SourceError(
+                    "Unable to combine the overview and close-up."
+                ) from None
+            parts = [words(caption)] + detail_parts(
+                question, None, [(None, panel)], can_retry
+            )
+            return (
+                f"single image · overview + close-up {focus[0]}% · up to {edge}px",
+                parts,
+            )
+        # With no unique location, retain the whole page. A generic rejection
+        # may reflect payload size, so don't blindly retry the largest bitmap.
+        edge = self.max_edge if count_limit else min(self.max_edge, 3200)
+        page = await self.whole() if edge == self.max_edge else await self.render(edge)
+        return f"single whole page · up to {edge}px", detail_parts(
+            question, None, [(None, page)], can_retry
+        )
 
 
 async def read_detail(request, user, valves, parts, deadline):
@@ -1775,26 +1887,26 @@ async def inspect_details(
             try:
                 reply = await read_detail(request, user, valves, parts, deadline)
             except VisionFailure as exc:
-                # A rejected multi-image payload never reached a successful visual read.
+                count_limit = "Image count limit" in str(exc)
                 if (
                     not review
-                    or len(views) < 2
-                    or not any(
-                        cause in str(exc)
-                        for cause in (
-                            "Image count limit",
-                            "HTTP 413",
-                            "Context limit exceeded",
-                        )
-                    )
+                    or views[0][0] is None
+                    or not (count_limit or isinstance(exc, VisionInputRejected))
                 ):
                     raise
                 trace.append(f"{prefix} · {exc}")
-                prefix = f"Slide {row['slide']} · detail {attempt} · single whole page · up to {review.max_edge}px"
-                timer.stage = prefix + " · High"
-                parts = detail_parts(
-                    question, None, [(None, await review.whole())], can_retry
+                if now() >= deadline:
+                    raise VisionFailure(
+                        "Detail review stopped at the High time budget."
+                    ) from None
+                timer.stage = (
+                    f"Preparing a single image for slide {row['slide']} · High"
                 )
+                label, parts = await review.single_image(
+                    question, views, box, answer, can_retry, count_limit
+                )
+                prefix = f"Slide {row['slide']} · detail {attempt} · {label}"
+                timer.stage = prefix + " · High"
                 reply = await read_detail(request, user, valves, parts, deadline)
         except (SourceError, VisionFailure) as exc:
             trace.append(f"{prefix} · {now() - start:.1f}s · {exc}")
@@ -1815,6 +1927,7 @@ async def inspect_details(
             ):
                 continue
             break
+        answer = reply
         reply, needed, next_box, clipped = detail_signal(reply)
         status, text = ranked_result(reply)
         if (
@@ -1831,6 +1944,10 @@ async def inspect_details(
         if not needed:
             break
         box = next_box if review else next_box or box
+    else:
+        trace.append(
+            f"Slide {row['slide']} · High detail limit reached ({valves.HIGH_DETAIL_RETRIES}). Kept the supported findings."
+        )
     return best
 
 
@@ -1916,6 +2033,16 @@ async def answer_slides(
                     # authorized rows and fixed full-page defaults reach the renderer.
                     source_request = RenderRequest()
                     tried.append(f"Slide {label} · full-page fallback · {exc}")
+                if (
+                    inspect
+                    and isinstance(source_request, str)
+                    and detail_signal(source_request)[1]
+                ):
+                    # A reader can describe the need for pixels without making a tool call.
+                    source_request = RenderRequest()
+                    tried.append(
+                        f"Slide {label} · closer look requested during text review"
+                    )
                 if isinstance(source_request, RenderRequest):
                     images, views = await render_slide_region(
                         snapshot, rows, valves, source_request, timer, tried, deadline
