@@ -1,4 +1,4 @@
-# Slide Pilot 3.1 for Open WebUI
+# Slide Pilot 3.1.1 for Open WebUI
 
 Slide Pilot exposes one chat model. Inkling reads the selected text first and calls `render_slide_region` when it needs visual evidence. An ordinary title lookup can finish without rendering a single image. Search still uses Nemotron text and image embeddings when enabled.
 
@@ -131,7 +131,15 @@ The reader receives up to 8,000 characters of text and OCR per selected page. It
 
 PDFium draws the region directly from the page, preserving vector detail and avoiding a full high-resolution page allocation for a small selection. Each image is limited to approximately 16 megapixels. A low-resolution embedded screenshot and provider-side image scaling can still limit accuracy. Gateways that reject native tool fields can use the validated JSON request fallback. Vision calls receive the question and images separately from the tool conversation.
 
-High can request up to `HIGH_DETAIL_RETRIES` additional visual reads per single slide (default 2) within the existing shared deadline. It stops on a supported answer, an error, a repeated view or a limit. A failed closer read preserves partial findings. Image-dependent questions can require an extra model turn. The renderer is an internal tool of the Pipe. No MCP client or user tool installation is required.
+High can request up to `HIGH_DETAIL_RETRIES` additional visual reads per single slide (default 2) within the existing shared deadline. A failed closer read preserves partial findings. The renderer is an internal tool of the Pipe. No MCP client or user tool installation is required.
+
+### When a close-up cuts off evidence
+
+With a PDF source, High keeps the newest close-up available for the next focused read on that slide. The effort summary shows each region as left, top, right and bottom percentages from the upper left. **Retained** means Inkling received both close-ups together with a complete page rendered at up to 4,800 pixels. Previous model guesses stay out of the prompt.
+
+When Inkling requests `DETAIL OVERLAP`, repeats a crop or reports a relevant cutoff with a retry remaining, **full coverage** sends the overview and two overlapping source views. They span the page from left to right on a landscape slide or top to bottom on a portrait page. The central 20% appears in both. These views can increase processing time. If the gateway rejects the three-image payload for image count, size or context length, the Pipe tries one whole-page image within the same deadline. A cutoff first reported on the last allowed pass cannot trigger another read.
+
+To update a 3.1 folder installation, run `sh package.sh --code-only --folder --id slide_pilot_vision --name "Slide Pilot Vision"` using the existing ID. Replace only the chat Pipe code and keep your current Valves. The existing library, mounted files and embeddings stay in place.
 
 
 ## Automatic document tools

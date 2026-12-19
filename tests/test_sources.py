@@ -319,6 +319,114 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(render.call_args.args[-1], [0.26, 0.16, 0.64, 0.74])
         self.assertNotIn("PRIVATE", str(self.provider.await_args.args[1]) + result)
 
+    def sent_images(self, turn=-1):
+        payload = self.provider.await_args_list[turn].args[1]
+        return [
+            p["image_url"]["url"]
+            for p in payload["messages"][0]["content"]
+            if p["type"] == "image_url"
+        ]
+
+    def decode_image(self, url):
+        return Image.open(io.BytesIO(base64.b64decode(url.split(",")[1])))
+
+    async def test_two_source_regions_keep_both_closeups_and_a_sharp_full_page(self):
+        self.folder()
+        self.provider.side_effect = [
+            self.tool({"resolution": 1200}),
+            self.reply("PARTIAL_ANSWER\nDETAIL [5,5,35,35]\nPRIVATE guess A"),
+            self.reply("NEED_MORE\nDETAIL [0.7,0.05,0.95,0.35]\nPRIVATE guess B"),
+            self.reply("Red on the left and blue on the right [S1]."),
+        ]
+        result = await self.ask()
+        self.assertIn("Red on the left", result)
+        self.assertEqual(self.provider.await_count, 4)
+        self.assertIn("retained [1.0, 1.0, 39.0, 39.0]%", result)
+        self.assertIn("source region [66.0, 1.0, 99.0, 39.0]%", result)
+        full, left, right = self.sent_images()
+        self.assertEqual(left, self.sent_images(-2)[1])
+        with (
+            self.decode_image(full) as page,
+            self.decode_image(left) as first,
+            self.decode_image(right) as second,
+        ):
+            self.assertEqual(page.size, (4800, 2400))
+            self.assertGreater(first.getpixel((100, 100))[0], 230)
+            self.assertGreater(second.getpixel((100, 100))[2], 230)
+        self.assertNotIn("PRIVATE", result + str(self.provider.await_args_list))
+
+    async def test_cutoff_after_zoom_shows_both_edges_and_shared_landmarks(self):
+        self.folder()
+        self.provider.side_effect = [
+            self.tool({"resolution": 1600}),
+            self.reply("PARTIAL_ANSWER\nDETAIL [0,0,30,40]\nOne side only."),
+            self.reply("The right half is cut off in the supplied detail."),
+            self.reply("Both sides are visible [S1]."),
+        ]
+        result = await self.ask()
+        self.assertIn("Both sides are visible", result)
+        self.assertEqual(self.provider.await_count, 4)
+        self.assertIn("full coverage · left + right · 20% overlap", result)
+        full, left, right = self.sent_images()
+        self.assertEqual(full, self.sent_images(-2)[0])
+        with self.decode_image(left) as a, self.decode_image(right) as b:
+            self.assertEqual(a.size, (2880, 2400))
+            self.assertEqual(b.size, a.size)
+            self.assertGreater(a.getpixel((4, 20))[0], 230)
+            self.assertGreater(b.getpixel((2875, 20))[2], 230)
+            self.assertEqual(
+                a.crop((1920, 0, 2880, 200)).tobytes(),
+                b.crop((0, 0, 960, 200)).tobytes(),
+            )
+
+    async def test_repeat_opens_pair_then_rejected_payload_uses_whole_source(self):
+        self.provider.side_effect = [
+            self.tool({"resolution": 1600}),
+            self.reply("PARTIAL_ANSWER\nDETAIL [5,5,30,40]\nOne fact [S1]."),
+            self.reply("NEED_MORE\nDETAIL [5,5,30,40]\nStill too fine."),
+            NS(status_code=400, body=b"Too many images. SECRET"),
+            self.reply("Successful whole source [S1]."),
+        ]
+        result = await self.ask()
+        self.assertIn("Successful whole source", result)
+        self.assertIn("single whole page", result)
+        self.assertNotIn("SECRET", result)
+        self.assertEqual(len(self.sent_images(-2)), 3)
+        (whole,) = self.sent_images()
+        with self.decode_image(whole) as im:
+            self.assertEqual(im.size, (4800, 2400))
+
+    async def test_initial_native_crop_and_portrait_overlap(self):
+        self.provider.side_effect = [
+            self.tool({"region": [0, 0, 0.4, 1], "resolution": 1600}),
+            self.reply("PARTIAL_ANSWER\nDETAIL [60,0,100,100]\nLeft only."),
+            self.reply("Resolved [S1]."),
+        ]
+        self.assertIn("Resolved", await self.ask())
+        self.assertEqual(self.sent_images()[1], self.sent_images(-2)[1])
+        im = Image.new("RGB", (80, 160), "red")
+        review = pipe.SourceReview(
+            None, None, None, None, pipe.image_url(im, 160), pipe.RenderRequest(), None
+        )
+        review.render = AsyncMock(return_value="image")
+        label, views = await review.prepare(None, True)
+        self.assertIn("top + bottom", label)
+        self.assertEqual([v[0] for v in views], [[0, 0, 100, 60], [0, 40, 100, 100]])
+        self.assertIsNone(await review.prepare(None, True))
+        self.assertEqual(review.render.await_count, 2)
+
+    def test_explicit_overlap_and_supported_caveat(self):
+        for answer in [
+            "NEED_MORE\nDETAIL OVERLAP\nMore context needed.",
+            "PARTIAL_ANSWER\nDETAIL [0,0,35,90]\nThe other side is clipped.",
+            "PARTIAL_ANSWER\nThe path runs outside the supplied detail.",
+            "I cannot verify the endpoint because it is cropped out.",
+        ]:
+            cleaned, needed, _, wide = pipe.detail_signal(answer)
+            self.assertTrue(needed and wide)
+            self.assertNotIn("DETAIL", cleaned)
+        self.assertFalse(pipe.detail_signal("Blue [S1]. A footer is cut off.")[1])
+
     async def test_wrong_source_or_invalid_bounds_fail_closed(self):
         for args in [
             {"page": 2},
