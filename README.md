@@ -1,4 +1,4 @@
-# Slide Pilot 3.4.0 for Open WebUI
+# Slide Pilot 3.5.0 for Open WebUI
 
 Slide Pilot exposes one chat model. Inkling reads the selected text first and calls `render_slide_region` when it needs visual evidence. An ordinary title lookup can finish without rendering a single image. Search still uses Nemotron text and image embeddings when enabled.
 
@@ -123,6 +123,16 @@ One line shows the current step and total elapsed minutes and seconds. It update
 
 ![Timer during the second candidate in a simulated Open WebUI chat](docs/timer.png)
 
+### Live partial answers
+
+In High, the same chat message shows the latest partial answer while the next detail view is being checked. It updates when a read finishes. The clock still ticks every second. The preview uses completed answer text, excludes the provider's private reasoning field and requires no extra model calls.
+
+![Open WebUI 0.13.4 showing live progress for a simulated five-item question](docs/live-review.png)
+
+- **Checking now** identifies the current item when the reader has supplied a location or there is only one item left. **Unresolved** marks remaining items. Conflicting assignments stay unresolved.
+- The live table shows up to 24 rows with open items first. Other partial answers can appear as a short text excerpt. If the reader has no findings yet, only the activity and timer appear.
+- Treat intermediate matches as provisional. The next read may contradict them. Changing slides clears the current preview, and the final answer replaces it when the review ends. Stopping the response clears the preview. Clients without an event connection still receive the final answer.
+
 If the Valves button is missing, check [Allow Chat Controls and Allow Chat Valves](https://docs.openwebui.com/features/authentication-access/rbac/permissions/) with the administrator. The [custom model controls menu and slider](https://docs.openwebui.com/features/models/) require a server-managed provider model. Slide Pilot uses [UserValves](https://docs.openwebui.com/reference/plugins/arguments-and-valves/) so users can share one Pipe and one copy of the slides.
 
 ## When the model needs pixels
@@ -137,6 +147,8 @@ For an automatically selected PDF-backed slide, High starts with extracted text.
 
 - **Skipped details** means the reader declined the candidate, had no useful answer or gave no concrete basis for zooming. A clearly unrelated text record can be skipped before rendering. High continues to the next candidate if one is available.
 - **Relevant evidence identified** means the reader described a specific visible clue in a short internal summary or supplied at least one definite item finding. The summary stays out of later prompts. The reader can still misjudge relevance or omit the requested summary.
+- **Checking partial findings** means Inkling gave a partial answer without the expected visual evidence line. High can still honor its request for a closer view.
+- **Checking tool selection and requested view** means the document tools selected this page and the reader explicitly requested another view. In the absence of a visual evidence line, the selected page can get one closer look to establish support. A reader that explicitly reports an unrelated page is still skipped.
 - **Stopped details** means neither the overview nor the first closer read produced a supported finding. High moves on instead of spending the remaining passes searching that slide.
 
 An explicit slide number bypasses this relevance check. Use a pinned High question to investigate a slide that the automatic search passed over. Low, Medium and two-slide comparisons keep their existing behavior.
@@ -145,7 +157,7 @@ An explicit slide number bypasses this relevance check. Use a pinned High questi
 
 For matching tasks, High asks Inkling for an **Item** and **Finding** table. Each unresolved item can have its own source coordinates. A later view can change those coordinates, resolve the item or add new items. Slide Pilot gives priority to unresolved items that have had the least close-up coverage. The reader gets the original question and remaining labels. Each slide has its own table. Earlier assignments and private reasoning are excluded from the next request.
 
-The effort summary reports the number of items the model could match out of the items it identified. This count cannot detect an item the model missed completely. The Pipe merges well-formed tables by exact, unique item name and flags contradictory assignments as unresolved. Unstructured answers can still request views, but their individual claims cannot be merged reliably.
+The effort summary reports the number of items the model could match out of the items it identified. This count cannot detect an item the model missed completely. The Pipe recognizes common two-column headings such as **Picture** and **Destination**. It merges well-formed tables by exact, unique item name. On a follow-up, the reader can also check other visible paths in reverse. Conflicting assignments remain unresolved. Unstructured answers can still request views, but their individual claims cannot be merged reliably.
 
 A question about one part of a slide can use all its passes there. When a slide-wide question has missing items of unknown location, the reader can request `DETAIL SCAN`. For broad questions, High also checks whether two close-ups and the next proposed crop all miss the same outer 40% of the page. In that case it can inspect that area with the overview in one request. This fallback uses the question wording and the actual positions of earlier close-ups. It does not require a fixed tour of the slide.
 

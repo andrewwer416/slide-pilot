@@ -336,6 +336,153 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
             f"| {name} | {value} |" for name, value in rows
         )
 
+    def choose_file(self):
+        chosen = self.tool({"refs": [1]})
+        chosen["choices"][0]["message"]["tool_calls"][0]["function"]["name"] = (
+            "read_presentation_document"
+        )
+        return chosen
+
+    async def test_live_updates_on_planner_selection_without_exact_visible_format(self):
+        self.folder()
+        self.reader.valves.DOCUMENT_TOOLS = "Always"
+        self.reader.valves.HIGH_DETAIL_RETRIES = 4
+        updates = []
+
+        async def display(event):
+            self.assertEqual(event["type"], "chat:message")
+            updates.append(event["data"]["content"])
+
+        self.provider.side_effect = [
+            self.choose_file(),
+            self.tool({}),
+            self.reply(
+                "PARTIAL_ANSWER\nDETAIL [5,6,85,21]\nAlder goes to Build. Two items still unclear."
+            ),
+            self.reply(
+                "PARTIAL_ANSWER\n"
+                + self.table(
+                    ("Alder", "Build"),
+                    ("Birch", "? [5,65,85,92]"),
+                    ("Cedar", "? [23,40,63,60]"),
+                ).replace("Item | Finding", "Picture | Destination")
+            ),
+            self.reply(
+                "PARTIAL_ANSWER\n"
+                + self.table(("Birch", "Design"), ("Cedar", "? [23,40,63,60]"))
+            ),
+            self.reply(self.table(("Cedar", "Review"))),
+        ]
+        answer = await self.reader.pipe(
+            {"messages": [dict(role="user", content="Match every File label")]},
+            self.who,
+            self.request,
+            __event_emitter__=display,
+        )
+        self.assertIn("read_presentation_document", answer)
+        self.assertIn("checking partial findings", answer)
+        self.assertIn("3/3 items supported", answer)
+        self.assertIn("| Alder | Build |", answer)
+        self.assertNotIn("Partial answer", answer.partition("<details>")[0])
+        self.assertEqual(updates[-1], "")
+        self.assertTrue(
+            any("Alder goes to Build" in u and "upper area" in u for u in updates)
+        )
+        first = next(u for u in updates if "1 of 3 matched" in u)
+        self.assertIn("| Birch | **Checking now** |", first)
+        self.assertIn("| Cedar | Unresolved |", first)
+        self.assertIn("lower area", first)
+        second = next(u for u in updates if "2 of 3 matched" in u)
+        self.assertIn("| Cedar | **Checking now** |", second)
+        self.assertIn("| Birch | Design |", second)
+        self.assertNotIn("1 of 3", second)
+        for hidden in (
+            "SECRET",
+            "DETAIL [",
+            "VISIBLE:",
+            "PARTIAL_ANSWER",
+            "image_url",
+            "? [",
+        ):
+            self.assertNotIn(hidden, str(updates))
+
+    async def test_only_selected_candidate_can_probe_without_findings_or_visible_marker(
+        self,
+    ):
+        self.reader.valves.DOCUMENT_TOOLS = "Always"
+        self.reader.valves.HIGH_DETAIL_RETRIES = 4
+        self.provider.side_effect = [
+            self.choose_file(),
+            self.tool({}),
+            self.reply(
+                "NEED_MORE\nDETAIL [12,67,94,95]\nThe small labels need inspection."
+            ),
+            self.reply("NEED_MORE\nDETAIL [2,3,95,15]\nNo findings."),
+        ]
+        answer = await self.ask("Match every File label")
+        self.assertEqual(self.provider.await_count, 4)
+        self.assertIn("checking tool selection and requested view", answer)
+        self.assertIn("stopped details", answer)
+        self.assertNotIn("detail 2", answer)
+        self.provider.reset_mock()
+        self.provider.side_effect = [
+            self.choose_file(),
+            self.tool({}),
+            self.reply("SKIP_SLIDE\nDETAIL [2,3,95,15]"),
+        ]
+        self.assertIn("skipped details", await self.ask("Match every File label"))
+        self.assertEqual(self.provider.await_count, 3)
+
+    async def test_explicit_page_check_can_follow_tool_selection_without_a_box(self):
+        self.reader.valves.DOCUMENT_TOOLS = "Always"
+        self.provider.side_effect = [
+            self.choose_file(),
+            self.tool({}),
+            self.reply("NEED_MORE\nDETAIL PAGE\nThe lines need another look."),
+            self.reply("Verified on the page [S1]."),
+        ]
+        result = await self.ask("Match every File label")
+        self.assertIn("checking tool selection and requested view", result)
+        self.assertIn("Verified on the page", result)
+        self.assertEqual(self.provider.await_count, 4)
+        self.provider.reset_mock()
+        self.provider.side_effect = [
+            self.choose_file(),
+            self.tool({}),
+            self.reply("NEED_MORE\nDETAIL PAGE\nThe slide is unrelated."),
+        ]
+        self.assertIn("skipped details", await self.ask("Match every File label"))
+        self.assertEqual(self.provider.await_count, 3)
+
+    def test_provisional_readings_are_bounded_and_safe_for_display(self):
+        self.assertEqual(pipe.live_area([5, 40, 95, 60]), "central area")
+        self.assertEqual(pipe.live_area([0, 0, 60, 100]), "left area")
+        self.assertEqual(pipe.live_area([50, 65, 95, 95]), "lower right area")
+        items = pipe.ReviewItems()
+        for text in (
+            "NEED_MORE\nHidden",
+            "PARTIAL_ANSWER\nNo [S2]",
+            "PARTIAL_ANSWER\n<think>Hidden</think>",
+            "PARTIAL_ANSWER\n![bad](https://invalid.example)",
+            "PARTIAL_ANSWER\nVISIBLE: hidden",
+        ):
+            self.assertEqual(pipe.live_answer(text, items, None), "")
+        reply, _ = items.update(
+            self.table(
+                *[(f"Item {i}", "Category") for i in range(30)],
+                ("New", "? [1,5,99,40]"),
+            )
+        )
+        preview = pipe.live_answer(reply, items, None)
+        self.assertIn("30 of 31 matched", preview)
+        self.assertIn("Showing 24 items", preview)
+        self.assertIn("| New | **Checking now** |", preview)
+        self.assertNotIn("Item 29", preview)
+        self.assertNotIn("? [", preview)
+        reply, _ = items.update(self.table(("Item 1", "Different"), ("New", "Found")))
+        self.assertIn("Conflicting readings", pipe.live_answer(reply, items, None))
+        self.assertIn("Unresolved (conflicting readings)", reply)
+
     async def test_partial_feedback_selects_unread_items_and_merges_across_passes(self):
         self.folder()
         self.reader.valves.HIGH_DETAIL_RETRIES = 4
