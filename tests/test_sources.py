@@ -628,6 +628,158 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
             (None, (10, 70, 50, 90)),
         )
 
+    def test_disconnected_is_a_finding_and_inference_is_not(self):
+        work = pipe.ReviewItems()
+        reply, merged = work.update(
+            self.table(
+                ("Oak", "Direct: Inference Server"),
+                ("Elm", "No connection"),
+                ("Ash", "Not shown"),
+                ("Yew", "East (inferred)"),
+                ("Bay", "Direct: West by elimination"),
+                ("Fir", "West via inference [10,65,80,95]"),
+                ("Pine", "Likely no connection"),
+            ).replace("Item | Finding", "Picture | Class")
+        )
+        self.assertTrue(merged)
+        self.assertEqual(work.supported, 2)
+        self.assertEqual(work.disconnected, 1)
+        self.assertEqual(set(work.targets), {"Yew", "Bay", "Fir", "Pine"})
+        self.assertEqual(work.targets["Fir"], (10, 65, 80, 95))
+        self.assertIn("| Oak | Inference Server |", reply)
+        self.assertIn("| Elm | No connection |", reply)
+        self.assertIn("| Ash | Not shown |", reply)
+        preview = pipe.live_answer(reply, work, None)
+        self.assertIn("1 of 7 matched · 1 with no connection", preview)
+        for output in (reply, preview, work.prompt("Map the items", None)):
+            self.assertNotIn("East", output)
+            self.assertNotIn("West", output)
+
+    async def test_inferred_matches_rechecked_without_reassigning_other_rows(self):
+        self.folder()
+        self.reader.valves.HIGH_DETAIL_RETRIES = 4
+        self.provider.side_effect = [
+            self.tool({}),
+            self.reply(
+                "VISIBLE: Diagram with labels.\n"
+                + self.table(
+                    *[(f"Node {i}", "Direct: West") for i in range(11)],
+                    ("Free", "No connection"),
+                    ("A", "East by inference [2,60,82,77]"),
+                    ("B", "? [5,76,82,90]"),
+                    ("C", "? [84,3,95,35]"),
+                )
+            ),
+            self.reply(
+                "PARTIAL_ANSWER\n"
+                + self.table(("A", "No connection"), ("B", "Direct: North"), ("C", "?"))
+            ),
+            self.reply(self.table(("C", "Direct: South"))),
+        ]
+        with patch.object(self.m, "source_image", wraps=self.m.source_image) as render:
+            result = await self.ask("In File.pdf page 1, classify every node.")
+        self.assertIn(
+            "15/15 items supported · 13 matched · 2 with no connection", result
+        )
+        self.assertEqual(result.count("| No connection |"), 2)
+        self.assertEqual(result.count("| West |"), 11)
+        self.assertIn("| B | North |", result)
+        self.assertIn("| C | South |", result)
+        self.assertNotIn("East", result)
+        self.assertNotIn("Unresolved", result)
+        self.assertNotIn("**Partial answer**", result)
+        self.assertEqual(
+            [call.args[-1] for call in render.call_args_list],
+            [None, [0, 0.56, 0.86, 0.94], [0.80, 0, 0.99, 0.39]],
+        )
+        for call in self.provider.await_args_list[2:]:
+            prompt = str(call.args[1])
+            self.assertIn("zero, one or several", prompt)
+            for hidden in ("assigned destination", "East", "West", "Node 1", "Free"):
+                self.assertNotIn(hidden, prompt)
+
+    async def test_dispute_gets_a_blind_recheck_and_an_unconfirmed_guess_stays_open(
+        self,
+    ):
+        self.reader.valves.HIGH_DETAIL_RETRIES = 2
+        self.provider.side_effect = [
+            self.tool({}),
+            self.reply(self.table(("**A**", "East"), ("B", "? [5,73,28,85]"))),
+            self.reply(self.table(("A", "No connection"), ("B", "North"))),
+            self.reply(self.table(("A", "No connection"))),
+        ]
+        result = await self.ask("In File.pdf page 1, match every item.")
+        self.assertIn("1 disputed", result)
+        self.assertIn("| A | No connection |", result)
+        self.assertIn("| B | North |", result)
+        self.assertNotIn("**Partial answer**", result)
+        last = str(self.provider.await_args.args[1])
+        self.assertIn('["A"]', last)
+        self.assertNotIn("East", last)
+        self.assertNotIn("North", last)
+        work = pipe.ReviewItems()
+        for finding in ("East", "West", "South", "East (inferred)"):
+            reply, _ = work.update(self.table(("A", finding)))
+        self.assertIn("Unresolved (conflicting readings)", reply)
+        self.assertEqual(work.supported, 0)
+
+    async def test_coordinates_survive_abstention_and_missing_partial_marker(self):
+        self.provider.side_effect = [
+            self.tool({}),
+            self.reply("NEED_MORE\n" + self.table(("A", "? [1,60,35,91]"), ("B", "?"))),
+            self.reply(
+                "DETAIL\n" + self.table(("A", "Direct: North"), ("B", "? [4,5,30,20]"))
+            ),
+            self.reply(self.table(("B", "No connection"))),
+        ]
+        with patch.object(self.m, "source_image", wraps=self.m.source_image) as render:
+            result = await self.ask("In File.pdf page 1, map both labels.")
+        self.assertEqual(
+            [call.args[-1] for call in render.call_args_list],
+            [None, [0, 0.56, 0.39, 0.95], [0, 0.01, 0.34, 0.24]],
+        )
+        self.assertIn("| A | North |", result)
+        self.assertIn("| B | No connection |", result)
+
+    def test_adjacent_targets_preserve_the_long_edge_on_both_axes(self):
+        for box, other, size, combined in [
+            ((3, 10, 80, 20), (4, 20, 75, 29), (1600, 900), (3, 10, 80, 29)),
+            ((10, 3, 20, 80), (20, 4, 29, 75), (900, 1600), (10, 3, 29, 80)),
+        ]:
+            self.assertEqual(pipe.nearby_targets(box, [None, other], size), combined)
+            self.assertEqual(pipe.nearby_targets(box, [(80, 80, 95, 95)], size), box)
+
+    async def test_prose_cannot_confirm_an_inferred_class_or_abandon_pending_boxes(
+        self,
+    ):
+        self.provider.side_effect = [
+            self.reply("Elm belongs to Class East by inference."),
+            self.reply(
+                self.table(
+                    ("Oak", "West"), ("Elm", "? [3,75,70,95]"), ("Fir", "? [3,5,70,22]")
+                )
+            ),
+            self.reply("Elm belongs to Class East."),
+            self.reply(self.table(("Elm", "No connection"), ("Fir", "South"))),
+        ]
+        result = await self.ask("In File.pdf page 1, map each item.")
+        self.assertIn("kept earlier item table", result)
+        self.assertIn("| Oak | West |", result)
+        self.assertIn("| Elm | No connection |", result)
+        self.assertIn("| Fir | South |", result)
+        self.assertNotIn("East", result + str(self.provider.await_args_list))
+
+        self.provider.reset_mock()
+        self.provider.side_effect = [
+            self.tool({}),
+            self.reply("Elm belongs to Class East by inference."),
+            self.reply(self.table(("Elm", "No connection"))),
+        ]
+        result = await self.ask("In File.pdf page 1, is Elm connected?")
+        self.assertIn("| Elm | No connection |", result)
+        self.assertNotIn("East", result + str(self.provider.await_args_list))
+        self.assertEqual(self.provider.await_count, 3)
+
     async def ranked_read(self):
         folder = self.folder()
         _, snapshot = self.m.folder_library(str(folder), "local")

@@ -1,4 +1,4 @@
-# Slide Pilot 3.5.0 for Open WebUI
+# Slide Pilot 3.5.1 for Open WebUI
 
 Slide Pilot exposes one chat model. Inkling reads the selected text first and calls `render_slide_region` when it needs visual evidence. An ordinary title lookup can finish without rendering a single image. Search still uses Nemotron text and image embeddings when enabled.
 
@@ -129,7 +129,7 @@ In High, the same chat message shows the latest partial answer while the next de
 
 ![Open WebUI 0.13.4 showing live progress for a simulated five-item question](docs/live-review.png)
 
-- **Checking now** identifies the current item when the reader has supplied a location or there is only one item left. **Unresolved** marks remaining items. Conflicting assignments stay unresolved.
+- **Checking now** identifies the current item when the reader has supplied a location or there is only one item left. The preview counts matches and items with **No connection** separately. Disputed readings stay open for a fresh look while time and passes remain.
 - The live table shows up to 24 rows with open items first. Other partial answers can appear as a short text excerpt. If the reader has no findings yet, only the activity and timer appear.
 - Treat intermediate matches as provisional. The next read may contradict them. Changing slides clears the current preview, and the final answer replaces it when the review ends. Stopping the response clears the preview. Clients without an event connection still receive the final answer.
 
@@ -155,9 +155,18 @@ An explicit slide number bypasses this relevance check. Use a pinned High questi
 
 ### How a partial answer guides the next view
 
-For matching tasks, High asks Inkling for an **Item** and **Finding** table. Each unresolved item can have its own source coordinates. A later view can change those coordinates, resolve the item or add new items. Slide Pilot gives priority to unresolved items that have had the least close-up coverage. The reader gets the original question and remaining labels. Each slide has its own table. Earlier assignments and private reasoning are excluded from the next request.
+For matching tasks, High asks Inkling to inventory the requested items before checking relationships. An item can have zero, one or several connections. The reader returns an **Item** and **Finding** table.
 
-The effort summary reports the number of items the model could match out of the items it identified. This count cannot detect an item the model missed completely. The Pipe recognizes common two-column headings such as **Picture** and **Destination**. It merges well-formed tables by exact, unique item name. On a follow-up, the reader can also check other visible paths in reverse. Conflicting assignments remain unresolved. Unstructured answers can still request views, but their individual claims cannot be merged reliably.
+| Finding | What it means |
+|---|---|
+| A label | The reader reports a visible match. High asks for direct evidence and rejects common expressions of inference, proximity and guessing. |
+| **No connection** | The reader reports that the item is visible and has no link to the requested destinations after checking the surrounding area on the full page. This is a completed finding. |
+| **Unresolved** | The reader needs more evidence or two reads disagree. A faint line or a cropped endpoint belongs here. |
+| **Not shown** | The requested item itself is absent from this slide. |
+
+Each unresolved item can have its own source coordinates. High prioritizes the least inspected areas and can fit nearby open items into one view. Each slide has its own table. The reader gets the question and remaining labels, with earlier assignments and private reasoning excluded. A fresh read can settle a disagreement by independently repeating one of the earlier findings. If the reads still disagree or the budget runs out, the row stays unresolved.
+
+The effort summary reports supported findings out of the items identified, including verified absences of a connection. It cannot count items the reader missed entirely or detect a confidently misread line. The Pipe merges well-formed two-column tables by unique item name and accepts short labels from readers that omit the requested direct-match prefix. Prose cannot reliably update individual rows. High keeps the last table and can continue to outstanding locations within the existing budget.
 
 A question about one part of a slide can use all its passes there. When a slide-wide question has missing items of unknown location, the reader can request `DETAIL SCAN`. For broad questions, High also checks whether two close-ups and the next proposed crop all miss the same outer 40% of the page. In that case it can inspect that area with the overview in one request. This fallback uses the question wording and the actual positions of earlier close-ups. It does not require a fixed tour of the slide.
 
