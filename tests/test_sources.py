@@ -67,8 +67,9 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
         spec.loader.exec_module(self.m)
         self.request = NS(app=NS(state=NS(MODELS={"vision": {"id": "vision"}})))
         self.reader = self.m.Pipe()
+        # Most existing fixtures exercise the optional text-first tool path.
         self.reader.valves = self.reader.Valves(
-            ALLOWED_USERS="ok", VISION_MODEL="vision"
+            ALLOWED_USERS="ok", VISION_MODEL="vision", HIGH_FULL_PAGE_FIRST=False
         )
 
     def folder(self):
@@ -481,6 +482,201 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
             (None, (10, 70, 50, 90)),
         )
 
+    def full_page_library(self, **settings):
+        # Two actual pages, with different orientations so a stale copy or
+        # accidental reuse of the first candidate is observable.
+        decks = self.root / "decks"
+        with (
+            Image.new("RGB", (800, 400), "red") as first,
+            Image.new("RGB", (400, 800), "blue") as second,
+        ):
+            first.save(decks / "File.pdf", save_all=True, append_images=[second])
+        with patch.object(documents, "DATA", self.root):
+            documents.build(decks, lexical=True, no_ocr=True)
+        folder = self.folder()
+        self.reader.valves = self.reader.Valves(
+            ALLOWED_USERS="ok",
+            VISION_MODEL="vision",
+            LIBRARY_DIR=str(folder),
+            **settings,
+        )
+        self.assertTrue(self.reader.valves.HIGH_FULL_PAGE_FIRST)
+        return self.m.folder_library(str(folder), "local")[1]
+
+    async def read_candidates(self, snapshot):
+        return await self.m.answer_slides(
+            self.request,
+            self.who,
+            self.reader.valves,
+            "Match every label",
+            snapshot,
+            snapshot["slides"],
+            False,
+            "high",
+            self.m.Elapsed(None),
+        )
+
+    async def test_high_first_read_is_one_complete_image_for_each_reached_candidate(
+        self,
+    ):
+        snapshot = self.full_page_library()
+        expected = None
+        for summary in (
+            "",
+            "VISIBLE: A subject.\n",
+            "**VISIBLE:** None\n",
+            "VISIBLE EVIDENCE: Unclear.\n",
+        ):
+            with self.subTest(summary=summary):
+                self.provider.reset_mock()
+                self.provider.side_effect = [
+                    self.reply("SKIP_SLIDE\nPRIVATE"),
+                    self.reply(
+                        "NEED_MORE\n" + summary + "DETAIL [10,60,80,95]\nToo blurry."
+                    ),
+                    self.reply("Verified [S1]."),
+                ]
+                answer, tried = await self.read_candidates(snapshot)
+                self.assertIn("slide 2", answer)
+                self.assertIn("Verified", answer)
+                self.assertEqual(self.provider.await_count, 3)
+                self.assertEqual(
+                    [len(self.sent_images(i)) for i in range(3)], [1, 1, 2]
+                )
+                self.assertEqual(
+                    self.m.png_dimensions(self.sent_images(0)[0]), (4800, 2400)
+                )
+                self.assertEqual(
+                    self.m.png_dimensions(self.sent_images(1)[0]), (2400, 4800)
+                )
+                self.assertEqual(self.sent_images(1)[0], self.sent_images(2)[0])
+                calls = [c.args[1] for c in self.provider.await_args_list]
+                for payload in calls:
+                    self.assertNotIn("tools", payload)
+                    self.assertEqual(payload["reasoning_effort"], "xhigh")
+                if expected is None:
+                    expected = calls
+                else:
+                    self.assertTrue(
+                        calls == expected, "A summary changed the next vision request"
+                    )
+                trace = "\n".join(tried)
+                self.assertEqual(trace.count("full page first"), 2)
+                self.assertNotIn("Slide 1 · detail", trace)
+                self.assertIn("Slide 2 · detail 1", trace)
+                self.assertNotIn("no specific visual evidence", trace)
+                self.assertNotIn("PRIVATE", trace + answer + str(calls))
+                self.assertNotIn("VISIBLE", str(calls))
+
+    async def test_high_pin_and_rank_use_same_first_read_even_without_zoom(self):
+        snapshot = self.full_page_library(
+            VISION_MAX_IMAGE_EDGE=1600, HIGH_DETAIL_RETRIES=0
+        )
+        self.provider.return_value = self.reply("Red [S1].")
+        await self.read_candidates(snapshot)
+        await self.m.answer_slides(
+            self.request,
+            self.who,
+            self.reader.valves,
+            "Match every label",
+            snapshot,
+            snapshot["slides"][:1],
+            True,
+            "high",
+            self.m.Elapsed(None),
+        )
+        self.assertEqual(self.provider.await_count, 2)
+        self.assertEqual(self.m.png_dimensions(self.sent_images(0)[0]), (1600, 800))
+        self.assertTrue(
+            self.provider.await_args_list[0].args[1]
+            == self.provider.await_args_list[1].args[1]
+        )
+        self.assertIn("full page first", await self.ask())
+        for level in ("Low", "Medium"):
+            self.assertIn("extracted text only", await self.ask(level + ": " + self.q))
+            self.assertIsInstance(
+                self.provider.await_args.args[1]["messages"][0]["content"], str
+            )
+
+    async def test_high_first_page_rejection_stays_on_the_page_and_resets_for_next_rank(
+        self,
+    ):
+        snapshot = self.full_page_library()
+        self.provider.side_effect = [
+            NS(status_code=413, body=b"SECRET"),
+            self.reply("SKIP_SLIDE"),
+            self.reply("Answer [S1]"),
+        ]
+        answer, tried = await self.read_candidates(snapshot)
+        self.assertEqual(
+            [self.m.png_dimensions(self.sent_images(i)[0]) for i in range(3)],
+            [(4800, 2400), (3200, 1600), (2400, 4800)],
+        )
+        self.assertIn("smaller full-page retry", str(tried))
+        self.assertIn("slide 2", answer)
+        self.assertNotIn("SECRET", answer + str(tried))
+        self.assertEqual(self.reader.valves.VISION_MAX_IMAGE_EDGE, 4800)
+
+    async def test_high_first_read_sizing_and_non_retriable_errors(self):
+        self.full_page_library(HIGH_DETAIL_IMAGE_MIB=1)
+        with Image.effect_noise((1200, 800), 80) as noisy:
+            raw = pipe.full_slide(noisy)
+        self.provider.return_value = self.reply("Checked [S1].")
+        with patch.object(self.m, "source_image", return_value=raw):
+            result = await self.ask()
+            self.assertIn("fitted from", result)
+            self.assertLessEqual(
+                self.m.detail_bytes(
+                    self.provider.await_args.args[1]["messages"][0]["content"]
+                ),
+                1048576,
+            )
+            for status, body in [
+                (401, b"SECRET"),
+                (429, b"SECRET"),
+                (400, b"content policy"),
+            ]:
+                self.provider.reset_mock()
+                self.provider.return_value = NS(status_code=status, body=body)
+                failed = await self.ask()
+                self.assertIn(f"HTTP {status}", failed)
+                self.assertNotIn("SECRET", failed)
+                self.assertEqual(self.provider.await_count, 1)
+
+    async def test_no_summary_needed_but_no_support_still_stops_after_one_zoom(self):
+        snapshot = self.full_page_library(
+            VISION_MAX_IMAGE_EDGE=1600, HIGH_DETAIL_RETRIES=4
+        )
+        self.provider.side_effect = [
+            self.reply("PARTIAL_ANSWER\n" + self.table(("A", "? [15,15,90,75]"))),
+            self.reply("NEED_MORE\nDETAIL [10,50,85,95]\nNothing verified."),
+            self.reply("Verified on the next page [S1]."),
+        ]
+        answer, tried = await self.read_candidates(snapshot)
+        self.assertIn("slide 2", answer)
+        self.assertIn("stopped details", str(tried))
+        self.assertEqual([len(self.sent_images(i)) for i in range(3)], [1, 2, 1])
+        self.assertEqual(self.provider.await_count, 3)
+
+    async def test_document_tool_selection_gets_the_same_full_page_policy(self):
+        self.full_page_library(DOCUMENT_TOOLS="Always", VISION_MAX_IMAGE_EDGE=1600)
+        action = self.tool({"refs": [2]})
+        action["choices"][0]["message"]["tool_calls"][0]["function"]["name"] = (
+            "read_presentation_document"
+        )
+        self.provider.side_effect = [
+            action,
+            self.reply("NEED_MORE\nDETAIL [10,15,60,85]\nSmall labels."),
+            self.reply("Blue [S1]."),
+        ]
+        result = await self.ask("High: What color is on File.pdf?")
+        self.assertIn("read_presentation_document", result)
+        self.assertIn("slide 2 · full page first", result)
+        self.assertIn("Blue", result)
+        self.assertEqual(self.provider.await_count, 3)
+        self.assertEqual(self.m.png_dimensions(self.sent_images(1)[0]), (800, 1600))
+        self.assertEqual(len(self.sent_images(2)), 2)
+
     async def ranked_read(self):
         folder = self.folder()
         _, snapshot = self.m.folder_library(str(folder), "local")
@@ -502,10 +698,8 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
     ):
         for response in [
             "SKIP_SLIDE\nDETAIL [5,10,50,30]\nPRIVATE",
-            "NEED_MORE\nDETAIL [6,12,70,32]\nToo blurry.",
-            "NEED_MORE\nVISIBLE: None\nDETAIL\nUnrelated.",
+            "NEED_MORE\nThis slide is unrelated.",
             self.table(("One", "Not shown"), ("Two", "Not shown")),
-            "PARTIAL_ANSWER\nDETAIL\n" + self.table(("One", "? [5,5,45,50]")),
         ]:
             self.provider.reset_mock()
             self.provider.side_effect = [

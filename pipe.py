@@ -1,7 +1,7 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 3.4.1
+version: 3.4.2
 """
 
 import asyncio
@@ -486,7 +486,7 @@ class VisionFailure(ValueError):
 
 
 class VisionInputRejected(VisionFailure):
-    """A smaller image may help if this same page was previously accepted."""
+    """The provider may accept a smaller image of the same page."""
 
 
 class InvalidRenderArguments(VisionFailure):
@@ -616,6 +616,7 @@ async def vision_settings(request, valves):
         f"HIGH_REASONING_EFFORT={valves.HIGH_REASONING_EFFORT}",
         f"HIGH_TIMEOUT_SECONDS={valves.HIGH_TIMEOUT_SECONDS}",
         f"HIGH_MAX_SLIDES={valves.HIGH_MAX_SLIDES}",
+        f"HIGH_FULL_PAGE_FIRST={valves.HIGH_FULL_PAGE_FIRST}",
         f"HIGH_DETAIL_RETRIES={valves.HIGH_DETAIL_RETRIES}",
         f"DOCUMENT_TOOLS={valves.DOCUMENT_TOOLS}",
         "Reranker " + ("configured" if valves.RERANK_MODEL.strip() else "off"),
@@ -1433,16 +1434,12 @@ PATH_HINT = (
 )
 
 OVERVIEW_HINT = (
-    "First assess the whole slide for relevance to the specific question. "
-    "If the subject is missing or unrelated, or nothing visible would support further inspection, "
-    "return only SKIP_SLIDE. A shared keyword or a blurry image alone is insufficient. "
-    "If this page already answers the question, answer now. "
-    "Before requesting any closer read, after the PARTIAL_ANSWER or NEED_MORE marker, "
-    "write a separate line starting VISIBLE: with one short sentence naming the actual visible "
-    "subject and explaining which evidence could resolve the question. Then give the DETAIL line "
-    "and findings. If you cannot identify that evidence, use SKIP_SLIDE."
+    "Answer from this complete page. If the requested subject is clearly absent or unrelated, "
+    "return only SKIP_SLIDE. If it is present but hard to read, request the detail you need. "
+    "Do not infer an association for an unconnected item."
 )
-VISIBLE = re.compile(r"^[ \t]*VISIBLE:[ \t]*([^\n]{1,400})$", re.I | re.M)
+# Ignore the old optional summary. Its wording or omission must never veto a view.
+VISIBLE = re.compile(r"^[ \t*]*(?:VISIBLE|VISIBLE EVIDENCE):[^\n]*$", re.I | re.M)
 
 
 ITEM_HINT = (
@@ -2291,11 +2288,8 @@ async def inspect_details(
     check_topic=False,
 ):
     """Retry only this slide. Never put previous guesses into the next request."""
-    visible = VISIBLE.search(answer) if check_topic else None
-    if visible:
-        answer = VISIBLE.sub("", answer).strip()
-        if not answer:
-            answer = "NEED_MORE\nNo answer supplied."
+    if initial_request:
+        answer = VISIBLE.sub("", answer).strip() or "NEED_MORE\nNo answer supplied."
     best, needed, box, clipped = detail_signal(answer)
     items = ReviewItems()
     if initial_request:
@@ -2310,27 +2304,8 @@ async def inspect_details(
                 f"Slide {row['slide']} · overview · requested items absent · skipped details"
             )
             return "NEED_MORE\nNo requested items were shown."
-        anchor = (
-            visible
-            and visible[1].strip()
-            and not re.search(
-                r"\b(?:unrelated|irrelevant|no (?:specific |relevant )?(?:evidence|match|subject))\b|"
-                r"^(?:none|n/?a|unclear|unknown|nothing|not (?:visible|shown))\b",
-                visible[1].strip(),
-                re.I,
-            )
-        )
-        if needed and not (anchor or items.supported):
-            trace.append(
-                f"Slide {row['slide']} · overview · no specific visual evidence identified · skipped details"
-            )
-            if ranked_result(best)[0] == "Partial answer" and not items.findings:
-                return best
-            return "NEED_MORE\nNo relevant visual evidence identified."
         if needed:
-            trace.append(
-                f"Slide {row['slide']} · overview · relevant evidence identified"
-            )
+            trace.append(f"Slide {row['slide']} · overview · checking requested detail")
         elif ranked_result(best)[0] == "No answer":
             trace.append(
                 f"Slide {row['slide']} · overview · no answer · skipped details"
@@ -2479,6 +2454,8 @@ async def inspect_details(
             ):
                 continue
             break
+        if review:
+            reply = VISIBLE.sub("", reply).strip() or "NEED_MORE\nNo answer supplied."
         answer = reply
         reply, needed, next_box, clipped = detail_signal(reply)
         status, text = ranked_result(reply)
@@ -2545,7 +2522,7 @@ def evidence_parts(question, rows, images, ranked, inspect=False, check_topic=Fa
         if ranked
         else ""
     )
-    if check_topic:
+    if check_topic and inspect:
         gate = OVERVIEW_HINT + " "
     return [
         picture(images[0]),
@@ -2565,6 +2542,51 @@ def prioritize(selection, candidates, limit):
     return (selection + [r for r in candidates if (r["deck"], r["slide"]) not in keys])[
         :limit
     ]
+
+
+async def first_page_read(
+    request, user, valves, question, snapshot, row, deadline, timer, trace, stage
+):
+    """Give every reached High candidate the same visual input policy before any verdict."""
+    edge = valves.VISION_MAX_IMAGE_EDGE
+    budget = round(valves.HIGH_DETAIL_IMAGE_MIB * 1048576)
+    inspect = valves.HIGH_DETAIL_RETRIES > 0
+    task = ITEM_HINT + "\n\n" + question if inspect else question
+    for attempt in (1, 2):
+        timer.stage = f"{stage} · rendering full page · up to {edge}px"
+        page = await rendered_view(snapshot, row, valves, edge, None, deadline)
+        parts = evidence_parts(
+            task, [row], [page], ranked=True, inspect=inspect, check_topic=True
+        )
+        original = detail_bytes(parts)
+        parts = await size_detail(parts, budget)
+        page = parts[0]["image_url"]["url"]
+        sent = image_diagnostic(parts)
+        if original > detail_bytes(parts):
+            sent += f" · fitted from {original / 1048576:.2f} MiB"
+        label = "full page first" if attempt == 1 else "smaller full-page retry"
+        trace.append(
+            f"Tool · `render_slide_region` · slide {row['slide']} · {label} · {sent}"
+        )
+        timer.stage = f"{stage} · {label}"
+        try:
+            answer = await read_detail(request, user, valves, parts, deadline)
+        except VisionInputRejected as exc:
+            # Size the retry from the image actually submitted, even if the
+            # local byte budget already made it smaller than the source.
+            submitted = max(png_dimensions(page) or (edge,))
+            if attempt == 2 or submitted <= 1024:
+                raise
+            trace.append(f"Slide {row['slide']} · {exc}")
+            edge = max(1024, submitted * 2 // 3)
+            if budget:
+                budget = min(budget, max(1, detail_bytes(parts) * 3 // 4))
+            continue
+        # Reuse the accepted page for overview context. Never carry a lower
+        # provider limit from one candidate into the next.
+        if edge != valves.VISION_MAX_IMAGE_EDGE:
+            valves = valves.model_copy(update={"VISION_MAX_IMAGE_EDGE": edge})
+        return answer, page, valves
 
 
 async def answer_slides(
@@ -2608,7 +2630,31 @@ async def answer_slides(
             images = []
             views = None
             source_request = None
-            if snapshot.get("sources"):
+            slide_valves = valves
+            full_first = (
+                level == "high"
+                and len(rows) == 1
+                and valves.HIGH_FULL_PAGE_FIRST
+                and bool(snapshot.get("sources"))
+            )
+            if full_first:
+                answer, page, slide_valves = await first_page_read(
+                    request,
+                    user,
+                    valves,
+                    question,
+                    snapshot,
+                    rows[0],
+                    deadline,
+                    timer,
+                    tried,
+                    stage,
+                )
+                images = [page]
+                source_request = RenderRequest(
+                    resolution=slide_valves.VISION_MAX_IMAGE_EDGE
+                )
+            elif snapshot.get("sources"):
                 timer.stage = f"Checking slide {label} text · {level.title()}"
                 try:
                     source_request = await text_or_render(
@@ -2631,7 +2677,7 @@ async def answer_slides(
                     )
                 if isinstance(source_request, RenderRequest):
                     if check_topic:
-                        # Unpinned candidates must earn their first close-up.
+                        # Text-first mode starts unpinned reads with an overview.
                         source_request = RenderRequest(
                             resolution=min(source_request.resolution, 2400)
                         )
@@ -2650,7 +2696,7 @@ async def answer_slides(
                 images = [
                     await asyncio.to_thread(slide_image, snapshot, r) for r in rows
                 ]
-            if images:
+            if images and not full_first:
                 timer.stage = f"{stage} · {level.title()}"
                 task = (
                     (ITEM_HINT + "\n\n" + question)
@@ -2688,7 +2734,7 @@ async def answer_slides(
             answer = await inspect_details(
                 request,
                 user,
-                valves,
+                slide_valves,
                 question,
                 snapshot,
                 rows[0],
@@ -2809,6 +2855,10 @@ class Pipe:
             le=3600,
             description="Shared time budget in seconds for all High slide reads. The gateway may impose a shorter limit.",
         )
+        HIGH_FULL_PAGE_FIRST: bool = Field(
+            default=True,
+            description="Start each High single-slide PDF read with one full page at VISION_MAX_IMAGE_EDGE, subject to HIGH_DETAIL_IMAGE_MIB. Disable for text-first reading.",
+        )
         HIGH_DETAIL_RETRIES: int = Field(
             default=2,
             ge=0,
@@ -2819,7 +2869,7 @@ class Pipe:
             default=4,
             ge=0,
             le=128,
-            description="Combined base64 image budget in MiB per High PDF detail request. Excludes text and JSON. Zero disables local byte sizing.",
+            description="Combined base64 image budget in MiB per High PDF detail request and full-page first read. Excludes text and JSON. Zero disables local byte sizing.",
         )
         HIGH_MAX_SLIDES: int = Field(
             default=3,

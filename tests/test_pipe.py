@@ -202,6 +202,7 @@ class StandalonePipe(unittest.TestCase):
         self.assertEqual(model.valves.VISION_MODEL, "vision")
         self.assertEqual(model.valves.EMBED_MODEL, "nemotron")
         self.assertEqual(model.valves.HIGH_MAX_SLIDES, 3)
+        self.assertTrue(model.valves.HIGH_FULL_PAGE_FIRST)
         self.assertEqual(model.valves.HIGH_DETAIL_IMAGE_MIB, 4)
         self.assertEqual(
             set(model.valves.model_dump()),
@@ -222,6 +223,7 @@ class StandalonePipe(unittest.TestCase):
                 "RERANK_TIMEOUT_SECONDS",
                 "HIGH_MAX_SLIDES",
                 "HIGH_DETAIL_RETRIES",
+                "HIGH_FULL_PAGE_FIRST",
                 "HIGH_DETAIL_IMAGE_MIB",
                 "HIGH_TIMEOUT_SECONDS",
                 "HIGH_REASONING_EFFORT",
@@ -283,7 +285,7 @@ class StandalonePipe(unittest.TestCase):
         self.assertNotIn("diagram", row)
         self.assertNotIn("boxes", row)
         code = (self.root / "demo.py").read_text()
-        self.assertIn("version: 3.4.1", code)
+        self.assertIn("version: 3.4.2", code)
         for legacy in [
             "zoom_slide",
             "AUTO_ZOOM",

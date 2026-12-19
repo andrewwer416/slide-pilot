@@ -56,7 +56,7 @@ The optional [handoffs.pptx](tests/handoffs.pptx) is a regression example only. 
 
 ## Evaluate visual detail recovery
 
-Use a slide with a verified fine feature such as a small legend entry or a thin line. Pin that slide and run the same question at High with `HIGH_DETAIL_RETRIES` at 0 and then 2. Compare a title-only question with a diagram question. Confirm the former can finish with **extracted text only** and the latter invokes `render_slide_region`. Compare the answer to the original file. A more confident answer without the correct mapping counts as a failure.
+Use a slide with a verified fine feature such as a small legend entry or a thin line. Pin that slide and run the same question at High with `HIGH_DETAIL_RETRIES` at 0 and then 2. Both should show **full page first** with the same input dimensions. Use Low for a title question to check **extracted text only**. Compare the answer to the original file. A more confident answer without the correct mapping counts as a failure.
 
 Repeat unpinned when the correct slide ranks second. Check the expanded effort summary for a same-slide retry before any later candidate, including the full resolution or a region rendered directly from the PDF. A normal successful answer, a missing topic or an unrelated caveat should not need extra reads. Record extra time, correct recoveries, new errors and unresolved cases. Include both editable diagrams and screenshots.
 
@@ -69,9 +69,9 @@ For a diagram with several items, mark each correct destination, wrong destinati
 
 ## Test relevance and partial findings
 
-For a path that leaves a close-up, allow at least three High detail passes. If the reader requests the full page after an earlier whole-page detail and a crop, check for **full-page trace** with a single image in the effort summary. Verify the actual endpoint against the original slide. Record whether previously supported answers survived and whether the trace changed the disputed match.
+For a path that leaves a close-up, allow at least two High detail passes. If the reader requests the full page after a crop, check for **full-page trace** with a single image in the effort summary. Verify the actual endpoint against the original slide. Record whether previously supported answers survived and whether the trace changed the disputed match.
 
-1. Use an unpinned High question where the first result is an unrelated slide with similar vocabulary. Verify how many overview and detail calls it receives. An irrelevant slide should have zero detail calls. A candidate with a specific clue but no supported findings after its first closer read should move on.
-2. Pin the correct slide. Compare its initial findings with the unpinned run. Record relevant slides skipped because the model omitted the visual evidence summary.
+1. Repeat an unpinned High question three times with the correct slide ranked second. Record the order of slides reached, **full page first** dimensions, follow-up views, final source and verified correct answers. A direct skip after the first image should cost no detail passes. An unproductive closer look should stop further details.
+2. Pin the correct slide and repeat. Separate failures to reach the slide from failures to interpret the slide. Compare the actual dimensions with the unpinned runs. Keep the PDF revision, model, question and settings fixed.
 3. Use a known inventory with items on opposite sides of a diagram. Check that a matching task carries supported rows into the result, directs later reads to unresolved items, and flags conflicting readings. Compare the number of identified items to the actual number on the slide.
 4. Repeat the question for just one corner. Verify that the selected region follows the question. A useful close-up may include nearby context. Inspect the requested coordinates and measured image sizes in the effort summary.

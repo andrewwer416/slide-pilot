@@ -1,6 +1,6 @@
-# Slide Pilot 3.4.1 for Open WebUI
+# Slide Pilot 3.4.2 for Open WebUI
 
-Slide Pilot exposes one chat model. Inkling reads the selected text first and calls `render_slide_region` when it needs visual evidence. An ordinary title lookup can finish without rendering a single image. Search still uses Nemotron text and image embeddings when enabled.
+Slide Pilot exposes one chat model. High starts each single-slide read with a high-resolution image of the entire page. Low and Medium can answer a text lookup without rendering an image. Search still uses Nemotron text and image embeddings when enabled.
 
 Choose **[folder mode](#large-libraries-on-the-webui-host)** when WebUI can read a private folder and has local PDFium. Only the small chat Pipe goes through the browser. For smaller libraries, the [two-Function workflow](#two-function-installation) keeps the library in a disabled Data Function.
 
@@ -127,19 +127,22 @@ If the Valves button is missing, check [Allow Chat Controls and Allow Chat Valve
 
 ## When the model needs pixels
 
-The reader receives up to 8,000 characters of text and OCR per selected page. It can answer from that text. For visual questions it can request a whole page or choose a region with normalized coordinates and a long edge of 1,024 to 4,800 pixels. The tool binds the source to the already selected pages. A region request also includes a full overview. For a comparison the reader can request both full pages.
+High renders each PDF-backed candidate it reaches before asking Inkling to answer or move on. This includes automatically ranked slides, single pages selected by document tools and single-slide pins. The first visual request contains one uninterrupted page. A page that turns out to be unrelated still incurs this cost.
+
+Low, Medium and two-page comparisons start with up to 8,000 characters of text and OCR per selected page. In this mode Inkling can answer from the text, request a whole page or choose a region with normalized coordinates and a long edge of 1,024 to 4,800 pixels. The tool binds the source to the selected pages. A region request also includes a full overview. A comparison can request both full pages.
 
 PDFium draws the region directly from the page, preserving vector detail and avoiding a full high-resolution page allocation for a small selection. Each image is limited to approximately 16 megapixels. A low-resolution embedded screenshot and provider-side image scaling can still limit accuracy. Gateways that reject native tool fields can use the validated JSON request fallback. Vision calls receive the question and images separately from the tool conversation.
 
 ### How High decides whether to zoom
 
-For an automatically selected PDF-backed slide, High starts with extracted text. If the reader requests pixels and detail review is enabled, its first visual call gets a whole-page overview at up to 2,400 pixels. The relevance check shares this call. It adds no separate model request.
+The administrator Valve `HIGH_FULL_PAGE_FIRST` defaults to true, including on upgrades. Send `Check vision settings` as an approved admin to verify the saved value. Disable it to restore text-first reading on High. Either way, a missing visual summary can no longer block an otherwise valid detail request.
 
-- **Skipped details** means the reader declined the candidate, had no useful answer or gave no concrete basis for zooming. A clearly unrelated text record can be skipped before rendering. High continues to the next candidate if one is available.
-- **Relevant evidence identified** means the reader described a specific visible clue in a short internal summary or supplied at least one definite item finding. The summary stays out of later prompts. The reader can still misjudge relevance or omit the requested summary.
+- **Full page first** shows the actual dimensions and encoded image size sent to Open WebUI. High starts at `VISION_MAX_IMAGE_EDGE` and applies the image budget before the request.
+- **Skipped details** means the reader found the subject absent or gave no answer and no request to inspect further. High continues to the next candidate if one is available.
+- **Checking requested detail** means High will inspect the requested evidence within the remaining budget. Inkling can request a closer read even when it has no confirmed findings yet.
 - **Stopped details** means neither the overview nor the first closer read produced a supported finding. High moves on instead of spending the remaining passes searching that slide.
 
-An explicit slide number bypasses this relevance check. Use a pinned High question to investigate a slide that the automatic search passed over. Low, Medium and two-slide comparisons keep their existing behavior.
+High still stops at a complete answer, the slide limit or the shared deadline. Retrieval and document tools determine which candidates it reaches. To separate retrieval from reading, pin one slide and compare the page dimensions and result with the unpinned run. Inkling can still give different answers from identical images.
 
 ### How a partial answer guides the next view
 
@@ -153,11 +156,11 @@ A question about one part of a slide can use all its passes there. When a slide-
 
 Keep `VISION_MAX_IMAGE_EDGE=4800` for the full resolution range. This shared Valve applies to every PDF render, including the first read, overviews, close-ups and High retries. It controls the maximum long edge of each individual image. Reduce it only for a known provider limit. `VISION_MAX_TOKENS` controls output tokens separately. A value of `0` omits that parameter from the Pipe's request.
 
-The Pipe measures the combined base64 image data before each High PDF detail pass, including its fallback. The new `HIGH_DETAIL_IMAGE_MIB` Valve defaults to 4 MiB. This is a local starting point for gateways that reject large requests. Text, JSON, the initial read, comparisons and Low or Medium calls are outside this budget. The provider can also enforce other limits. Set the Valve to 0 to disable local byte sizing or raise it after testing a larger allowance.
+The Pipe measures the combined base64 image data before the High full-page first read and each PDF detail pass, including retries. `HIGH_DETAIL_IMAGE_MIB` defaults to 4 MiB. Text, JSON, text-first initial calls, comparisons and Low or Medium calls are outside this budget. The provider can also enforce other limits. Set the Valve to 0 to disable local byte sizing or raise it after testing a larger allowance.
 
 When a request exceeds the budget, Slide Pilot first tries to make room for close-ups by shrinking the overview. It scales other images as needed and measures the encoded PNGs again. The summary reports the dimensions sent to WebUI, the combined size and **fitted from** when the original images were larger. Resizing can reduce fine detail. Check the model's answer against the source.
 
-For example, High may read a 2,400-pixel page, get a partial answer and request a 4,800-pixel whole page. If the provider rejects that larger input, Slide Pilot can try the same page at 3,200 pixels during the same detail pass. A partial answer citing low contrast can then trigger another review with overlapping views. A matching question asks the reader to verify the assignments in both directions. The next slide or question can use the full resolution again.
+If the provider rejects a 4,800-pixel first image for input size, High can retry that same whole page once at up to 3,200 pixels. Look for **smaller full-page retry**. The next candidate starts at the configured resolution again. Authentication errors, rate limits and content filtering do not trigger this retry.
 
 High can request up to `HIGH_DETAIL_RETRIES` additional visual reads per single slide (default 2, range 0–10). A rejected input can be retried once per pass. All calls count toward the shared time budget and may increase provider usage. A failed closer read preserves partial findings. The renderer is an internal tool of the Pipe. No MCP client or user tool installation is required.
 
@@ -202,7 +205,7 @@ High asks the reader to follow connections through bends, diagonals, crossings a
 
 A partial answer that identifies unresolved matches can trigger another inspection within the configured time and pass limits. If the path continues outside the actual PDF page, Slide Pilot cannot recover the missing portion.
 
-The trace uses one of the existing High detail passes. An overview followed by a whole source page, a close-up and a full-page trace needs `HIGH_DETAIL_RETRIES` of at least 3. If the requested view after a close-up would repeat an exhausted set of overlapping views, High can use the trace there too. The same time and image limits apply.
+The first page does not consume a detail pass. A close-up and a full-page trace use two passes. If the requested view after a close-up would repeat an exhausted set of overlapping views, High can use the trace there too. The same time and image limits apply.
 
 If a provider rejects several images with a generic HTTP 400 or 422 or reports an input limit, High can retry with one PNG. **Overview + close-up** keeps the complete page and the requested close-ups separated by gray gaps. For overlapping sections, the fallback may use the specifically clipped side together with the overview, or one complete page when the location is unclear. High avoids repeating the rejected image count or a larger count for that slide during that review. Authentication, authorization, rate limits and explicit content filtering do not trigger this fallback.
 
