@@ -1,7 +1,7 @@
 """
 title: Slide Pilot
 description: Retrieve prepared slides, read visual evidence and cite deck names and slide numbers.
-version: 1.5.2
+version: 1.5.3
 """
 
 import asyncio
@@ -343,8 +343,10 @@ class MissingAnswer(VisionFailure):
         self.truncated = finish == "length"
         reason = finish if finish in ("stop", "length", "tool_calls") else "unknown"
         stats = [f"finish_reason={reason}"]
-        if max_tokens:
+        if type(max_tokens) is int and 0 < max_tokens <= 10**9:
             stats.append(f"requested max_tokens={max_tokens}")
+        elif max_tokens is None:
+            stats.append("max_tokens omitted")
         if type(tokens) is int and 0 <= tokens <= 10**9:
             stats.append(f"completion_tokens={tokens}")
         reasoning = counts.get("reasoning_tokens")
@@ -424,11 +426,7 @@ def provider_failure(status, detail):
     )
 
 
-async def read_slides(
-    request, user, model, messages, tool=None, max_tokens=0, low_reasoning=False
-):
-    from open_webui.utils.chat import generate_chat_completion
-
+def check_vision_model(request, model):
     info = request.app.state.MODELS.get(model)
     if not info:
         raise VisionFailure(
@@ -438,6 +436,74 @@ async def read_slides(
         raise VisionFailure(
             "Choose the underlying server-hosted vision model in VISION_MODEL."
         )
+
+
+async def vision_settings(request, valves):
+    """Admin-only, read-only check. Never send a slide or access connection secrets."""
+    version = re.search(r"^version: ([0-9.]+)$", __doc__ or "", re.M)
+    lines = [
+        "Slide Pilot" + (" " + version[1] if version else ""),
+        f"VISION_MAX_TOKENS={valves.VISION_MAX_TOKENS}"
+        + (" (omitted)" if not valves.VISION_MAX_TOKENS else ""),
+        f"LOW_REASONING={valves.LOW_REASONING}",
+    ]
+    model = valves.VISION_MODEL.strip()
+    if not model:
+        return "\n\n".join(lines + ["Set VISION_MODEL in the Function Valves."])
+    try:
+        check_vision_model(request, model)
+        # The public model list can omit params. Read the same saved record
+        # as the Open WebUI OpenAI router, only for the configured model.
+        from open_webui.models.models import Models
+
+        saved = await Models.get_model_by_id(model)
+        params = saved.params.model_dump() if saved else {}
+        params.update(params.pop("custom_params", None) or {})
+    except VisionFailure as exc:
+        return "\n\n".join(lines + [str(exc)])
+    except Exception:
+        return "\n\n".join(lines + ["Could not read saved vision model settings."])
+
+    # Restrict the report to counts and known setting names. Never include
+    # prompts, stop strings, arbitrary custom fields or any model identifiers.
+    limits = []
+    for name in ("max_tokens", "max_completion_tokens"):
+        value = params.get(name)
+        if value is not None:
+            if isinstance(value, str) and re.fullmatch(r"[0-9]{1,9}", value.strip()):
+                value = int(value)
+            count = value if type(value) is int and 0 <= value <= 10**9 else "set"
+            limits.append(f"{name}={count}")
+    lines.append("Saved vision model limits — " + (", ".join(limits) or "none"))
+    if params.get("max_completion_tokens") is not None:
+        lines.append(
+            "Open WebUI can replace max_tokens with the saved max_completion_tokens."
+        )
+    flags = [
+        name
+        for name in (
+            "stop",
+            "stop_token_ids",
+            "reasoning_effort",
+            "chat_template_kwargs",
+            "system",
+        )
+        if params.get(name)
+    ]
+    if flags:
+        lines.append("Other saved settings to check — " + ", ".join(flags))
+    lines.append(
+        "No model call made. Gateway limits and the final forwarded request are unknown."
+    )
+    return "\n\n".join(lines)
+
+
+async def read_slides(
+    request, user, model, messages, tool=None, max_tokens=0, low_reasoning=False
+):
+    from open_webui.utils.chat import generate_chat_completion
+
+    check_vision_model(request, model)
     payload = {"model": model, "messages": messages, "temperature": 0, "stream": False}
     if max_tokens:
         payload["max_tokens"] = max_tokens
@@ -445,6 +511,7 @@ async def read_slides(
         payload["reasoning_effort"] = "low"
     if tool:
         payload.update(tools=[tool], tool_choice="auto")
+    requested_limit = payload.get("max_tokens")
     try:
         response = await generate_chat_completion(request, payload, user)
     except (TimeoutError, asyncio.TimeoutError):
@@ -479,7 +546,7 @@ async def read_slides(
     if message.get("refusal"):
         raise VisionFailure("The model declined this request.")
     if finish == "length":
-        raise MissingAnswer(finish, response.get("usage"), max_tokens)
+        raise MissingAnswer(finish, response.get("usage"), requested_limit)
     content = message.get("content")
     if isinstance(content, list):
         content = "\n".join(
@@ -494,7 +561,7 @@ async def read_slides(
         not isinstance(content, str) or not content.strip()
     ):
         if message.get("reasoning_content") or message.get("reasoning"):
-            raise MissingAnswer(finish, response.get("usage"), max_tokens)
+            raise MissingAnswer(finish, response.get("usage"), requested_limit)
         raise VisionFailure(
             "The model returned no final text or tool call. Check the vision model's chat template."
         )
@@ -591,7 +658,7 @@ async def inspect_slides(
                 hint = (
                     "Check VISION_MAX_TOKENS and the provider's generation limit."
                     if exc.truncated
-                    else "Check the vision provider's chat template and reasoning parser."
+                    else "Check the vision model's stop settings, chat template and reasoning parser."
                 )
                 raise VisionFailure(
                     f"Slide reading failed. {step} · {exc} {hint}"
@@ -731,6 +798,10 @@ class Pipe:
         question = last_question(body)
         if not question or len(question) > 4000:
             return "Ask a text question of up to 4,000 characters."
+        if question.casefold() == "check vision settings":
+            if __user__["role"] != "admin":
+                return "Access denied. Only an approved administrator can check vision settings."
+            return await vision_settings(__request__, self.valves)
         if not SNAPSHOT:
             return "Import the packaged Slide Pilot Function with its slide library."
         started = False

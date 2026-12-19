@@ -93,6 +93,72 @@ class StandalonePipe(unittest.TestCase):
                 "",
             )
 
+    def test_check_vision_settings_requires_approved_admin_and_keeps_values_private(
+        self,
+    ):
+        module = self.build(True)
+        model = module.Pipe()
+        model.valves.VISION_MODEL = "PRIVATE_ID"
+        model.valves.VISION_MAX_TOKENS = 50000
+        state = SimpleNamespace(MODELS={"PRIVATE_ID": {"id": "PRIVATE_ID"}})
+        request = SimpleNamespace(app=SimpleNamespace(state=state))
+        params = {
+            "max_tokens": 2048,
+            "stop": ["PRIVATE_STOP"],
+            "system": "PRIVATE_PROMPT",
+            "custom_params": {
+                "max_completion_tokens": "4096",
+                "chat_template_kwargs": {"PRIVATE_KEY": True},
+                "PRIVATE_FIELD": "PRIVATE_VALUE",
+            },
+        }
+        saved = SimpleNamespace(
+            params=SimpleNamespace(model_dump=lambda: params.copy())
+        )
+        lookup = AsyncMock(return_value=saved)
+        models = SimpleNamespace(Models=SimpleNamespace(get_model_by_id=lookup))
+
+        def ask(who):
+            body = {
+                "messages": [{"role": "user", "content": "Check vision settings"}],
+                "max_tokens": 131072,
+                "__user__": self.admin,
+            }
+            return asyncio.run(model.pipe(body, who, request))
+
+        with (
+            patch.dict(sys.modules, {"open_webui.models.models": models}),
+            patch.object(
+                module, "library", side_effect=AssertionError("opened slides")
+            ),
+            patch.object(module, "read_slides") as vision,
+            patch.object(module, "query_embedding") as embed,
+        ):
+            model.valves.ALLOWED_USERS = "002"
+            self.assertIn("Access denied", ask(self.admin))
+            self.assertIn("Access denied", ask(self.user))
+            lookup.assert_not_awaited()
+            model.valves.ALLOWED_USERS = "001"
+            out = ask(self.admin)
+            lookup.assert_awaited_once_with("PRIVATE_ID")
+            self.assertIn("VISION_MAX_TOKENS=50000", out)
+            self.assertIn("max_tokens=2048", out)
+            self.assertIn("max_completion_tokens=4096", out)
+            self.assertIn("stop", out)
+            self.assertNotIn("PRIVATE", out)
+            self.assertNotIn("131072", out)
+            model.valves.VISION_MAX_TOKENS = 0
+            lookup.return_value = None
+            self.assertIn("omitted", ask(self.admin))
+            lookup.side_effect = RuntimeError("PRIVATE")
+            self.assertNotIn("PRIVATE", ask(self.admin))
+            state.MODELS["PRIVATE_ID"]["pipe"] = True
+            lookup.reset_mock()
+            self.assertIn("underlying", ask(self.admin))
+            lookup.assert_not_awaited()
+            vision.assert_not_awaited()
+            embed.assert_not_awaited()
+
     def test_packaged_inventory_access_and_pins(self):
         packaged = self.build()
         model = packaged.Pipe()
@@ -587,6 +653,13 @@ class StandalonePipe(unittest.TestCase):
         self.assertEqual(len(requests), 1)
         self.assertNotIn("max_tokens", requests[0])
         self.assertIn("no final text", result)
+        self.assertIn("max_tokens omitted", result)
+        with patch.dict(os.environ, MAX_TOKENS="131072"):
+            result, requests, _ = self.ask_with_responses(
+                [hidden], "Overview: Read slide 3", max_tokens=50000
+            )
+        self.assertEqual(requests[0]["max_tokens"], 50000)
+        self.assertIn("requested max_tokens=50000", result)
 
     def test_missing_answer_reports_finish_and_usage_once(self):
         for reason, hint in [("length", "output limit"), ("stop", "no final text")]:
