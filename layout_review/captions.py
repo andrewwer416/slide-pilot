@@ -14,26 +14,55 @@ from photo_review.review import engine, read_captions
 from slide_core import normalized_phrase
 
 
-def verifier():
+def require_verifier():
+    """Open a local English OCR engine or explain which prerequisite failed."""
     try:
         import tesserocr
-    except (ImportError, OSError):
-        return None
-    # Use local models only. The caller can supply the traineddata directory.
-    paths = [
+    except (ImportError, OSError) as exc:
+        raise RuntimeError(
+            "Cannot import tesserocr. Install requirements-vision.txt in the "
+            "packaging image's Python environment and check its shared libraries."
+        ) from exc
+
+    # The Python wheel and the system CLI can have different data defaults.
+    paths = (
         os.environ.get("TESSDATA_PREFIX"),
         "/usr/share/tesseract-ocr/5/tessdata",
+        "/usr/share/tesseract/tessdata",  # RHEL 9 and compatible RPMs
         "/usr/share/tessdata",
-    ]
-    for path in paths:
-        if path and (Path(path) / "eng.traineddata").is_file():
-            try:
-                return tesserocr.PyTessBaseAPI(
-                    path=path, lang="eng", psm=tesserocr.PSM.SINGLE_LINE
-                )
-            except RuntimeError:
+        "/usr/share/tesseract-ocr/4.00/tessdata",
+        "/usr/local/share/tessdata",
+    )
+    failure = None
+    for path in dict.fromkeys(paths):
+        if not path:
+            continue
+        try:
+            if not (Path(path) / "eng.traineddata").is_file():
                 continue
-    return None
+            return tesserocr.PyTessBaseAPI(
+                path=path, lang="eng", psm=tesserocr.PSM.SINGLE_LINE
+            )
+        except (OSError, RuntimeError) as exc:
+            failure = exc
+    if failure is not None:
+        raise RuntimeError(
+            "Cannot load eng.traineddata. Check file permissions for the image "
+            "user and compatibility with tesserocr."
+        ) from failure
+    raise RuntimeError(
+        "Cannot find eng.traineddata. Install tesseract-langpack-eng (RHEL) or "
+        "tesseract-ocr-eng (Debian), or set TESSDATA_PREFIX in the image to "
+        "the directory containing eng.traineddata."
+    )
+
+
+def verifier():
+    """Optional second reading for callers that can work without Tesseract."""
+    try:
+        return require_verifier()
+    except RuntimeError:
+        return None
 
 
 def attached(image, nodes, observations):

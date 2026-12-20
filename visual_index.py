@@ -25,14 +25,11 @@ def require_visual_index(*, building=False):
     try:
         if not reviewers():
             raise RuntimeError("missing review modules")
-        from layout_review.captions import verifier
+        from layout_review.captions import require_verifier
         from photo_review.review import engine
 
         engine()
-        api = verifier()
-        if api is None:
-            raise RuntimeError("missing English OCR data or Tesseract bindings")
-        api.End()
+        require_verifier().End()
     except Exception as exc:
         message = (
             f"Visual indexing unavailable ({type(exc).__name__}). "

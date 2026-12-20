@@ -69,7 +69,9 @@ class CoverageTests(unittest.TestCase):
     def test_failed_preflight_cannot_cache_incomplete_review(self):
         measure = Mock(return_value=None)
         modules = {
-            "layout_review.captions": NS(verifier=lambda: None),
+            "layout_review.captions": NS(
+                require_verifier=Mock(side_effect=RuntimeError("missing OCR data"))
+            ),
             "photo_review.review": NS(engine=Mock()),
         }
         with (
@@ -78,6 +80,7 @@ class CoverageTests(unittest.TestCase):
         ):
             self.assertEqual(self.build()["degraded"], 2)
             modules["photo_review.review"].engine.assert_called_once_with()
+            modules["layout_review.captions"].require_verifier.assert_called_once_with()
             measure.assert_not_called()
             self.assertFalse((self.root / "visual").exists())
             with self.assertRaises(RuntimeError):

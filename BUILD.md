@@ -1,14 +1,19 @@
 # Building the Slide Pilot packaging image
 
-For 4.3 build the upgraded image once on the preparation machine. The default tag is `localhost/slide-pilot:visual-v1`. A build verifies RapidOCR, its local model and the English Tesseract verifier before finishing. Earlier images can still run basic extraction but can lack the new caption and endpoint analysis. Clear any image override before building to preserve existing deployments. Set `ENGINE=podman` when using Podman.
+For 4.3 build the upgraded image once on the preparation machine. The default tag is `localhost/slide-pilot:visual-v1`. A build verifies RapidOCR, its local model and the English Tesseract verifier before finishing. Earlier images can still run basic extraction but can lack the new caption and endpoint analysis. For a custom image, keep your build process and export `SLIDE_PILOT_IMAGE` with the new image tag for both building and packaging. Set `ENGINE=podman` when using Podman.
 
 ```sh
-unset SLIDE_PILOT_IMAGE
 sh pilot.sh build
 sh package.sh --sample
 ```
 
 The build launcher creates a local `.env` if needed. The default packager runs without networking and does not read that file. The optional evaluation commands in `pilot.sh` use the code baked into the image.
+
+## English OCR in custom images
+
+The Python verifier looks for `eng.traineddata` under `/usr/share/tesseract/tessdata` on RHEL 9 and `/usr/share/tesseract-ocr/5/tessdata` on Debian. If your image uses a custom location, set `ENV TESSDATA_PREFIX=/path/to/tessdata` in the image before the verification step. The directory must contain the file directly, and the image user must be able to read it. An export on the host alone does not configure a Docker build.
+
+If the check reports a missing model, install `tesseract-langpack-eng` on RHEL or `tesseract-ocr-eng` on Debian. If it reports an import failure, check that the Python interpreter running the build check has the dependencies from `requirements-vision.txt`. The system Tesseract command and the Python binding can use different data directories.
 
 ## RHEL 9 base image and private RPM repositories
 
