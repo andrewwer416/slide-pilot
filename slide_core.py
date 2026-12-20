@@ -252,6 +252,77 @@ def phrase_match(row, phrase):
     return best
 
 
+def connection_graph(row):
+    graph = row.get("connections")
+    if (
+        graph
+        and graph.get("page") == row.get("page")
+        and graph.get("revision") == row.get("revision")
+    ):
+        return graph
+    return None
+
+
+def named_edges(row):
+    graph = connection_graph(row)
+    if not graph:
+        return
+    names = {node["id"]: node["label"] for node in graph["nodes"]}
+    for path in graph["paths"]:
+        a, b = (names.get(path[side], "") for side in ("a", "b"))
+        if a and b:
+            yield a, b, path
+
+
+def label_has(label, query):
+    needle = normalized_phrase(query)
+    return bool(needle) and (
+        " " + needle + " " in " " + normalized_phrase(label) + " "
+        or (
+            len(identifiers(query)) == 1
+            and re.sub(r"[^a-z0-9]", "", needle) in identifiers(label)
+        )
+    )
+
+
+def matching_edges(row, labels):
+    for a, b, path in named_edges(row):
+        if len(labels) == 1:
+            if label_has(a, labels[0]) or label_has(b, labels[0]):
+                yield a, b, path
+        elif len(labels) == 2 and any(
+            label_has(x, labels[0]) and label_has(y, labels[1])
+            for x, y in ((a, b), (b, a))
+        ):
+            yield a, b, path
+
+
+def link_query(question):
+    # Limit strong path preference to explicit connection questions.
+    pattern = r"(.{1,64}?)"
+    tail = r"([^?!,]{1,64}?)[.?!,]?\s*$"
+    for prefix, middle in [
+        (
+            r"\b(?:connectors?|connections?|links?|arrows?|wires?|paths?|lines?|flows?|routes?)\s+between\s+",
+            r"\s+and\s+",
+        ),
+        (
+            r"\b(?:does|is)\s+",
+            r"\s+(?:connect|link|connects|connected|linked|point|lead|route)\s+to\s+",
+        ),
+        (
+            r"\b(?:connects?|links?|(?:connectors?|connections?|links?|arrows?|wires?|paths?|lines?|flows?|routes?)\s+from)\s+",
+            r"\s+to\s+",
+        ),
+    ]:
+        pair = re.search(prefix + pattern + middle + tail, question, re.I)
+        if pair:
+            names = [normalized_phrase(part) for part in pair.groups()]
+            if all(names) and names[0] != names[1]:
+                return names
+    return []
+
+
 def rank_slides(rows, question, q=None, read_vector=None):
     hits = defaultdict(dict)
     phrase_query = question
@@ -261,7 +332,7 @@ def rank_slides(rows, question, q=None, read_vector=None):
         and all(r.get("deck") == rows[0]["deck"] for r in rows)
     ):
         phrase_query = re.sub(
-            r"(?:\bin\s+)?" + re.escape(rows[0]["deck"]),
+            r"(?<!\w)(?:in\s+)?" + re.escape(rows[0]["deck"]) + r"(?!\w)",
             " ",
             question,
             flags=re.IGNORECASE,
@@ -272,7 +343,44 @@ def rank_slides(rows, question, q=None, read_vector=None):
             match = phrase_match(row, phrase)
             if match:
                 hits[i]["phrase"] = match
-    codes = identifiers(question)
+    endpoints = link_query(phrase_query)
+    # A request for both labels is a conjunction. Otherwise a rare
+    # single term can crowd out a dense slide containing the pair.
+    pair = re.search(
+        r"\b(?:both|between)\s+(.{1,64}?)\s+and\s+([^?.!,]{1,64})[?.!,]?\s*$",
+        phrase_query,
+        re.I,
+    )
+    if pair and (
+        endpoints
+        or re.search(
+            r"\b(?:contain|includ(?:e|ing)|mention|list|have|display|show|see|find)(?:s|ing)?\s+both\b",
+            phrase_query,
+            re.I,
+        )
+    ):
+        labels = [normalized_phrase(v) for v in pair.groups()]
+        if all(labels) and labels[0] != labels[1]:
+            for i, row in enumerate(rows):
+                fields = row["text"].split(" | ", 2)
+                content = (
+                    " "
+                    + normalized_phrase(
+                        " ".join(fields[1:] if len(fields) == 3 else fields)
+                    )
+                    + " "
+                )
+                if all(f" {label} " in content for label in labels):
+                    hits[i]["both_labels"] = 1
+    if endpoints:
+        for i, row in enumerate(rows):
+            if next(matching_edges(row, endpoints), None):
+                hits[i]["path_match"] = 1
+    codes = {
+        code
+        for code in identifiers(phrase_query)
+        if not re.fullmatch(r"(?:fy|cy)\d{2,4}", code)
+    }
     if codes:
         for i, row in enumerate(rows):
             matched = codes.intersection(identifiers(row["text"]))
@@ -284,7 +392,7 @@ def rank_slides(rows, question, q=None, read_vector=None):
             "INSERT INTO corpus(rowid,text) VALUES (?,?)",
             enumerate(r["text"] for r in rows),
         )
-        query = " OR ".join(f'"{x}"' for x in sorted(terms(question))[:64])
+        query = " OR ".join(f'"{x}"' for x in sorted(terms(phrase_query))[:64])
         if query:
             for i, score in db.execute(
                 "SELECT rowid,bm25(corpus) FROM corpus WHERE corpus MATCH ? ORDER BY 2,rowid",
@@ -309,7 +417,15 @@ def rank_slides(rows, question, q=None, read_vector=None):
     return [
         {**rows[i], "scores": hits[i]}
         for i in sorted(
-            hits, key=lambda i: (-hits[i].get("phrase", 0), -hits[i].get("rrf", 0), i)
+            hits,
+            key=lambda i: (
+                -hits[i].get("phrase", 0),
+                -hits[i].get("path_match", 0),
+                -hits[i].get("both_labels", 0),
+                -hits[i].get("identifier", 0),
+                -hits[i].get("rrf", 0),
+                i,
+            ),
         )
     ]
 
@@ -380,7 +496,16 @@ def shortlist(rows, scores, decks=None):
         raise ValueError("Incomplete rerank")
     order = sorted(range(len(rows)), key=lambda i: -scores[i])
     position = {i: rank for rank, i in enumerate(order, 1)}
-    order.sort(key=lambda i: -rows[i]["scores"].get("phrase", 0))
+    # Preserve explicit identifiers through a text-only reranker. Related
+    # slides can share every label except the requested station code.
+    order.sort(
+        key=lambda i: (
+            -rows[i]["scores"].get("phrase", 0),
+            -rows[i]["scores"].get("path_match", 0),
+            -rows[i]["scores"].get("both_labels", 0),
+            -rows[i]["scores"].get("identifier", 0),
+        )
+    )
     ranked = [
         {
             **rows[i],
@@ -587,6 +712,11 @@ def parse_question(question, rows, hybrid):
     )
     pins = None
     if match:
+        if match[2] and re.match(
+            r"\s*(?:,\s*(?:and\s+)?|and\s+|&\s*|vs\.?\s*)(?:(?:slide|page)\s*)?#?\d+\b",
+            q[match.end() :],
+        ):
+            return "Choose one slide or a pair of slides to compare.", None, None
         if len(names) > 1 and not deck:
             return (
                 "Include one deck filename with the slide number.\n\n"

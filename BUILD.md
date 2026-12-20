@@ -1,8 +1,9 @@
 # Building the Slide Pilot packaging image
 
-Skip this step if you already have a working Slide Pilot image with LibreOffice, Tesseract and Pillow with WebP support. The [packaging script](package.sh) mounts the current source into that image. For a fresh build using Docker or Podman on Linux run the following in the project directory.
+For 4.3 build the upgraded image once on the preparation machine. The default tag is `localhost/slide-pilot:visual-v1`. A build verifies RapidOCR, its local model and the English Tesseract verifier before finishing. Earlier images can still run basic extraction but can lack the new caption and endpoint analysis. Clear any image override before building to preserve existing deployments. Set `ENGINE=podman` when using Podman.
 
 ```sh
+unset SLIDE_PILOT_IMAGE
 sh pilot.sh build
 sh package.sh --sample
 ```

@@ -287,7 +287,10 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Red [S1]", result)
         self.assertIn("render_slide_region", result)
         payload = self.provider.await_args.args[1]
-        self.assertNotIn("tools", payload)
+        self.assertEqual(
+            {t["function"]["name"] for t in payload["tools"]},
+            set(self.m.PAGE_TOOLS),
+        )
         self.assertNotIn("SECRET", str(payload) + result)
         urls = [
             p["image_url"]["url"]
@@ -552,7 +555,10 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.sent_images(1)[0], self.sent_images(2)[0])
                 calls = [c.args[1] for c in self.provider.await_args_list]
                 for payload in calls:
-                    self.assertNotIn("tools", payload)
+                    self.assertEqual(
+                        {t["function"]["name"] for t in payload["tools"]},
+                        set(self.m.PAGE_TOOLS),
+                    )
                     self.assertEqual(payload["reasoning_effort"], "xhigh")
                 if expected is None:
                     expected = calls

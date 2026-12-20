@@ -302,7 +302,7 @@ class Reranking(unittest.IsolatedAsyncioTestCase):
             set(pipe.DOCUMENT_TOOLS),
         )
         self.assertTrue(all(p["reasoning_effort"] == "low" for p in requests))
-        for name in pipe.DOCUMENT_TOOLS:
+        for name in pipe.DOCUMENT_TOOLS.keys() - {"find_connections"}:
             self.assertIn(name, result)
         self.assertNotIn("SECRET", str(requests) + result)
         self.assertNotIn("image_url", str(requests))

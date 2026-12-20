@@ -49,11 +49,22 @@ def snapshot(root, folder=None):
         "sources": {},
         "vectors": {},
     }
+    stats = index.get("visual_index")
+    if isinstance(stats, dict) and all(type(v) is int for v in stats.values()):
+        result["visual_index"] = stats
     stored = {}
     for row in index["slides"]:
         item = {k: row[k] for k in ("deck", "slide", "text", "revision")}
+        if row.get("connections"):
+            item["connections"] = row["connections"]
+        if row.get("native_content_only"):
+            item["native_content_only"] = True
         if row.get("title"):
             item["title"] = row["title"]
+        # OCR runs on the 2400 px long-edge rendering. Preserve those
+        # measurements for raster endpoints without adding a stored image.
+        if row.get("boxes"):
+            item["ocr_boxes"] = [v for v in row["boxes"] if len(v[0]) <= 80][:256]
         path = row["path"]
         if path not in stored:
             if folder:
@@ -66,6 +77,13 @@ def snapshot(root, folder=None):
                     result["sources"][digest] = base64.b64encode(pdf).decode()
             stored[path] = digest
         item.update(source=stored[path], page=row["page"])
+        extra = row.get("endpoint_review")
+        if extra and all(
+            extra.get(k) == item[k] for k in ("page", "revision", "source")
+        ):
+            item["endpoint_review"] = extra
+        if row.get("attachments"):
+            item["attachments"] = dict(row["attachments"], source=stored[path])
         if config:
             item["vectors"] = row["vectors"]
             if "image_vector" in row:
@@ -95,11 +113,19 @@ def snapshot(root, folder=None):
 def function_code(data="", data_id="", folder_id=""):
     template = (HERE / "pipe.py").read_text()
     # Inline the shared, reviewed Python source. Deck contents only enter a base64 literal.
-    start = template.index("from slide_core import")
+    start = template.index("from connector_evidence import")
     end = template.index("# The packager", start)
     code = (
         template[:start]
         + (HERE / "slide_core.py").read_text()
+        + "\n\n"
+        + (HERE / "raster_trace.py").read_text()
+        + "\n\n"
+        + (HERE / "connector_evidence.py")
+        .read_text()
+        .replace("from raster_trace import trace_raster\n", "")
+        + "\n\n"
+        + (HERE / "page_evidence.py").read_text()
         + "\n\n"
         + template[end:]
     )
@@ -166,7 +192,43 @@ def read_library(source):
     return json.loads(zlib.decompress(raw))
 
 
-def extract_slide(source, deck, slide):
+def save_trace(pdf, row, folder):
+    """Save page measurements and every group of six endpoint crops privately."""
+    from connector_evidence import (
+        connector_records,
+        connector_sheet,
+        measure_connectors,
+    )
+    from slide_core import connection_graph, render_pdf
+
+    graph = connection_graph(row)
+    with render_pdf(pdf, row["page"], 4800) as image:
+        regions, paths = (
+            (graph["nodes"], graph["paths"])
+            if graph
+            else measure_connectors(image, row, pdf)
+        )
+        records = connector_records(regions, paths, "")
+        target = Path(tempfile.mkdtemp(dir=folder, prefix=f"trace-{row['slide']}-"))
+        report = {
+            "deck": row["deck"],
+            "slide": row["slide"],
+            "page": row["page"],
+            "revision": row.get("revision"),
+            "indexed": bool(graph),
+            "coordinates": "percent from top left, A and B are unordered",
+            "paths": [record for record, _ in records],
+        }
+        (target / "paths.json").write_text(
+            json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        for i in range(0, len(records), 6):
+            with connector_sheet(image, regions, records[i : i + 6], 4800) as sheet:
+                sheet.save(target / f"pairs-{1 + i // 6:02d}.png")
+    return target
+
+
+def extract_slide(source, deck, slide, *, trace=False):
     """Render a selected PDF page or extract an older package’s stored image."""
     library = read_library(source)
     matches = [
@@ -185,6 +247,8 @@ def extract_slide(source, deck, slide):
             if library["format"] == "pdf-folder-v1"
             else base64.b64decode(library["sources"][row["source"]], validate=True)
         )
+        if trace:
+            return save_trace(raw, row, source.parent)
         with (
             render_pdf(raw, row["page"], 2400) as im,
             tempfile.NamedTemporaryFile(
@@ -193,6 +257,8 @@ def extract_slide(source, deck, slide):
         ):
             im.save(f, "PNG")
         return Path(f.name)
+    if trace:
+        raise ValueError("Tracing requires a PDF-backed library.")
     image = base64.b64decode(library["images"][matches[0]["image"]], validate=True)
     if image[:4] != b"RIFF" or image[8:12] != b"WEBP":
         raise ValueError("Expected a packaged WebP slide image.")
@@ -361,6 +427,11 @@ def main():
         help="Render one slide from a library folder, _data.py or _data.json.",
     )
     parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="With --extract, save endpoint sheets and coordinates for one PDF page.",
+    )
+    parser.add_argument(
         "--deck", help="Exact filename for --extract, including the extension."
     )
     parser.add_argument(
@@ -377,6 +448,10 @@ def main():
         help="CSV with question, expected_deck and expected_slides.",
     )
     args = parser.parse_args()
+    if args.trace and not args.extract:
+        parser.error(
+            "Use --trace with --extract PACKAGE --deck FILENAME --slide NUMBER."
+        )
     if args.folder and (args.refresh or args.evaluate or args.extract):
         parser.error("Use --folder when building the library or updating its Pipe.")
     if args.code_only and (
@@ -418,9 +493,15 @@ def main():
             parser.error(
                 "Use --extract PACKAGE --deck FILENAME --slide NUMBER together."
             )
-        print(
-            f"Saved the slide image to {extract_slide(args.extract, args.deck, args.slide)}. Keep this file private."
-        )
+        if args.trace:
+            location = extract_slide(args.extract, args.deck, args.slide, trace=True)
+            print(
+                f"Saved measurements to {location}. Keep this directory private. Missing paths are inconclusive."
+            )
+        else:
+            print(
+                f"Saved the slide image to {extract_slide(args.extract, args.deck, args.slide)}. Keep this file private."
+            )
         return
     if args.refresh:
         if args.sample or args.hybrid or args.id or args.name:

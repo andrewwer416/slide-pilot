@@ -1,0 +1,34 @@
+question,expected_deck,expected_slides,category,answer
+Who owns escalation training?,Operations.pptx,1,summary,The support team
+What has to ship before automatic refunds can go ahead?,Operations.pptx,1,summary,The duplicate check
+How long was the weekend pilot extended in the third quarter?,Operations.pptx,1,version,Through November
+When did the older weekend pilot approval run out?,Archive.pptx,1,version,End of September
+Which region answered faster in August and by how many minutes?,Operations.pptx,2,line chart,East by 6 minutes
+How did the West response time change from July to September?,Operations.pptx,2,line chart,It fell from 29 to 21 minutes
+Did the third quarter response figures include weekend requests?,Operations.pptx,2,footnote,No
+What was the combined number of resolved tickets in August?,Operations.pptx,3,bar chart,1100
+In which month was the gap between email and chat volume smallest?,Operations.pptx,3,bar chart,September
+How were reopened tickets counted?,Operations.pptx,3,footnote,Only once
+Which provider has the lowest monthly price under the annual terms?,Operations.pptx,4,table,Kite at $390
+What is the setup cost for Harbor?,Operations.pptx,4,table,$750
+How early do we need to renew to avoid setup fees?,Operations.pptx,4,footnote,Before 15 May
+Which vendors offer round-the-clock support?,Operations.pptx,4,paraphrase,Kite and Spruce
+Who is responsible for the billing migration and when is their readiness review?,Operations.pptx,5,columns,Omar Vega on 23 October
+Who gets notified about missing macros?,Operations.pptx,5,columns,IT
+Which department is keeping invoice copies and how many?,Operations.pptx,5,columns,Billing keeps two
+What does the engineering appendix cover?,Operations.pptx,6,section,Configuration and release history
+How long are the scheduled exports retained?,Operations.pptx,7,screenshot,45 days
+When are the warehouse files delivered?,Operations.pptx,7,screenshot,04:15 UTC
+What format is used for scheduled exports?,Operations.pptx,7,screenshot,Parquet
+Which build restored the search filters?,Operations.pptx,9,post-hidden,PX-240
+What is the earliest desktop client version we can use?,Operations.pptx,9,post-hidden,6.3
+What was the East median response time in June?,Archive.pptx,2,table,34 minutes
+What monthly fee did Juniper charge in the second quarter?,Archive.pptx,3,version,$410
+What were the September West response time and chat ticket count?,Operations.pptx,2|3,multi-page,21 minutes and 515 tickets
+Who owns the support training and when is the support migration review?,Operations.pptx,1|5,multi-page,The support team owns training and the review is on 16 October
+How much did the monthly fee for Harbor change between the prior rates and annual terms?,Archive.pptx|Operations.pptx,3|4,cross-deck,It fell by $20 from $440 to $420
+What codename did the unpublished draft use?,,,unsupported,No visible evidence
+Who approved the renewal waiver?,,,unsupported,No visible evidence
+What is the annual cost of phone support?,,,unsupported,No visible evidence
+How many tickets were resolved in December?,,,unsupported,No visible evidence
+Which timezone is the migration readiness review in?,,,unsupported,No visible evidence

@@ -4,9 +4,14 @@ set -eu
 cd "$(dirname "$0")"
 engine="${ENGINE:-docker}"
 if ! command -v "$engine" >/dev/null 2>&1; then engine=podman; fi
-image="${SLIDE_PILOT_IMAGE:-localhost/slide-pilot:latest}"
+image="${SLIDE_PILOT_IMAGE:-localhost/slide-pilot:visual-v1}"
+# An existing installation can still refresh code and read older packages.
+if [ -z "${SLIDE_PILOT_IMAGE:-}" ] && ! "$engine" image inspect "$image" >/dev/null 2>&1 &&
+    "$engine" image inspect localhost/slide-pilot:latest >/dev/null 2>&1; then
+    image=localhost/slide-pilot:latest
+fi
 if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
-    echo "Missing $image. Run sh pilot.sh build or load your existing Slide Pilot image." >&2
+    echo "Missing $image. Run sh pilot.sh build or select an installed image with SLIDE_PILOT_IMAGE." >&2
     exit 1
 fi
 mode=offline
@@ -31,7 +36,7 @@ fi
 case "$("$engine" --version)" in
     *podman*) set -- --userns=keep-id "$@" ;;
 esac
-for script in package_model.py pipe.py slide_core.py documents.py models.py; do
+for script in package_model.py pipe.py slide_core.py connector_evidence.py raster_trace.py documents.py models.py native_links.py page_evidence.py render_evidence.py visual_index.py layout_review photo_review endpoint_review stroke_review ownership_review local_review transfer_review; do
     set -- -v "$PWD/$script:/pilot/$script:ro,z" "$@"
 done
 "$engine" run --rm --pull=never --entrypoint python --user "$(id -u):$(id -g)" "$@"

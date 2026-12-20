@@ -32,7 +32,7 @@ if [ "${REQUIRE_REDHAT_REPO:-0}" = 1 ] || [ -f /etc/redhat-release ]; then
         --setopt="reposdir=$work/repos" --setopt="cachedir=$work/cache" \
         --setopt=install_weak_deps=0 -y install \
         python3.11 python3.11-pip libreoffice-impress tesseract tesseract-langpack-eng \
-        liberation-sans-fonts dejavu-sans-fonts >"$work/install.log" 2>&1; then
+        liberation-sans-fonts dejavu-sans-fonts libglvnd-glx libgomp glib2 >"$work/install.log" 2>&1; then
         # Repo URLs and tokens can appear in package-manager diagnostics.
         if grep -Eiq 'SSL certificate|certificate verify|Curl error \(60\)' "$work/install.log"; then
             fail "RPM TLS verification failed. Check the base image trust store and redhat.repo certificate paths."
@@ -45,7 +45,7 @@ elif [ -f /etc/debian_version ]; then
     sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources
     apt-get update
     apt-get install -y --no-install-recommends libreoffice-impress tesseract-ocr \
-        tesseract-ocr-eng fonts-liberation fonts-dejavu-core
+        tesseract-ocr-eng libgl1 libglib2.0-0 libgomp1 fonts-liberation fonts-dejavu-core
     rm -rf /var/lib/apt/lists/*
 else
     fail "Use the default Python image or a RHEL 9 base."

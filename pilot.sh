@@ -10,7 +10,7 @@ fi
 mkdir -p data decks
 engine="${ENGINE:-docker}"
 if ! command -v "$engine" >/dev/null 2>&1; then engine=podman; fi
-image=localhost/slide-pilot:latest
+image="${SLIDE_PILOT_IMAGE:-localhost/slide-pilot:visual-v1}"
 rhel="${SLIDE_PILOT_BASE_IMAGE:-}${SLIDE_PILOT_REDHAT_REPO:-}"
 build_pilot() {
     if [ -n "$rhel" ]; then
@@ -38,7 +38,7 @@ if [ "${1:-}" = build ]; then
     exit 0
 fi
 if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
-    if [ -f slide-pilot-amd64.tar.gz ] && [ -z "${rhel}${SLIDE_PILOT_PIP_CA:-}${SLIDE_PILOT_PIP_CONFIG:-}" ]; then
+    if [ "$image" = localhost/slide-pilot:latest ] && [ -f slide-pilot-amd64.tar.gz ] && [ -z "${rhel}${SLIDE_PILOT_PIP_CA:-}${SLIDE_PILOT_PIP_CONFIG:-}" ]; then
         "$engine" load -i slide-pilot-amd64.tar.gz
     else
         build_pilot

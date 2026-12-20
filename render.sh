@@ -6,7 +6,12 @@ id="${1:-slide_pilot_vision}"
 case "$id" in *[!a-z0-9_]*|"") echo "Pass a Slide Pilot Function ID." >&2; exit 1;; esac
 engine="${ENGINE:-docker}"
 if ! command -v "$engine" >/dev/null 2>&1; then engine=podman; fi
-image="${SLIDE_PILOT_IMAGE:-localhost/slide-pilot:latest}"
+image="${SLIDE_PILOT_IMAGE:-localhost/slide-pilot:visual-v1}"
+# An existing installation can still render older packages.
+if [ -z "${SLIDE_PILOT_IMAGE:-}" ] && ! "$engine" image inspect "$image" >/dev/null 2>&1 &&
+    "$engine" image inspect localhost/slide-pilot:latest >/dev/null 2>&1; then
+    image=localhost/slide-pilot:latest
+fi
 library="$PWD/data/packages/${id}_data.py"
 for file in "$library" "$PWD/certs/renderer.crt" "$PWD/certs/renderer.key"; do
     if [ ! -s "$file" ]; then echo "Missing $file" >&2; exit 1; fi

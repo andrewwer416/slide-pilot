@@ -4,6 +4,10 @@ __pycache__/
 .ruff_cache/
 data/
 decks/
+!tests/ordinary/decks/
+tests/ordinary/decks/*
+!tests/ordinary/decks/Archive.pptx
+!tests/ordinary/decks/Operations.pptx
 certs/
 *.tar.gz
 

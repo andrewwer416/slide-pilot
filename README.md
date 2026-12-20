@@ -1,10 +1,26 @@
-# Slide Pilot 3.4.2 for Open WebUI
+# Slide Pilot 4.3.0rc3 for Open WebUI
+
+**[Start with Auto](AUTOMATIC.md)**. The importer recovers small captions and paths on eligible slides. The High reader starts with automatic evidence checks and model-selected zoom. No extra tool installation is required. Rebuild the packaging image and reimport your originals to get the new index. [See the measured gains and remaining errors](AUTOMATIC_RESULTS.md).
 
 Slide Pilot exposes one chat model. High starts each single-slide read with a high-resolution image of the entire page. Low and Medium can answer a text lookup without rendering an image. Search still uses Nemotron text and image embeddings when enabled.
 
 Choose **[folder mode](#large-libraries-on-the-webui-host)** when WebUI can read a private folder and has local PDFium. Only the small chat Pipe goes through the browser. For smaller libraries, the [two-Function workflow](#two-function-installation) keeps the library in a disabled Data Function.
 
 Both modes export PowerPoints to PDF during packaging and retain input PDFs as provided. Each visible slide maps to its original slide number and a PDF page. The PDF preserves the drawing used to generate new pixels. Embeddings alone cannot reconstruct a slide. OCR and image embeddings use temporary pixels. No per-slide rasters are retained in new packages.
+
+## Ask a question in your own words
+
+Try **Which vendors offer round-the-clock support?** or **How did West response time change from July to September?** on the [ordinary PowerPoint test decks](tests/ordinary/decks). The two decks repeat titles, include a screenshot and use different rates for the same vendors. For the bundled routing demo, ask **Where does Saffron send a label mismatch at Canyon depot?**
+
+The model decides when to inspect the source. It can search other pages, compare two files, check extracted wording or zoom in on one or two parts of the current slide. For example, it can keep a chart legend and the values together, or read a footnote with the table it qualifies. A complete first read can finish immediately. See the [available tools](#automatic-document-tools), [test results and limitations](MODEL_TOOLS.md) and [evaluation guide](EVALUATION.md).
+
+### Following small connectors
+
+For a difficult diagram the same High reader can [locate subjects and captions](docs/field-subjects.png), [inspect a measured route](docs/field-tool-paths.png) or compare a faint stroke with a local contrast view. It can focus on a picture by location even if OCR missed the name. A route through a crossing still needs verification. See the [original diagram audit](DIAGRAM_AUDIT.md).
+
+For debugging only, `Links: Saffron | Juniper` finds named paths in the packaged index. `Trace: routing.pptx slide 2` reports path coordinates on one selected page. Both bypass the language model. Additional paths recovered during a visual read stay local to that read.
+
+**Upgrading an existing installation** — Save a private rollback copy of the current code, library and settings. Build the new image and package the original decks with the same ID, storage mode and embedding settings. Preserve the access list. Replace the Pipe and publish the matching folder or disabled Data Function. A code-only update works on earlier PDF libraries but cannot recover information at import. Run `Check library` and review the saved diagram mode after upgrading.
 
 ## Large libraries on the WebUI host
 
@@ -23,7 +39,7 @@ This check is read-only. It lists container mount destinations, looks for a bind
 
 ### 2. Build the folder on the host
 
-Keep your working Dockerfile, packaging image, scripts, certificates and embedding settings. Put approved decks in `decks/` and wait for copies to finish. Keep the same ID to reuse compatible cached OCR and embeddings. For a first test without any provider calls, substitute `--sample --folder --id slide_pilot_demo` and use the demo ID in every command.
+Use the updated project files and [build the new image](BUILD.md) once. Keep the certificates and embedding settings. Put approved decks in `decks/` and wait for transfers to finish. Keep the same ID to reuse compatible cached OCR and embeddings. For a first test without provider calls, substitute `--sample --folder --id slide_pilot_demo` and use that ID throughout.
 
 ```sh
 sh package.sh --hybrid --folder --id slide_pilot_vision --name "Slide Pilot Vision"
@@ -72,7 +88,7 @@ The default package stores the source PDFs and index in a disabled Data Filter. 
 
 ### Upgrading from 2.x
 
-Keep your working Dockerfile, image, `pilot.sh`, local configuration and certificates. Back up the current Function privately. Copy the updated project files into your project, keep the original approved presentations in `decks/` and run the original packaging command with the same ID.
+Back up the current Function, configuration and certificates privately. Copy the updated project files into your project, [build the new image](BUILD.md), keep the approved presentations in `decks/` and rerun the original packaging command with the same ID.
 
 ```sh
 sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"
@@ -82,7 +98,7 @@ A one-time source rebuild is necessary. Existing 2.x packages do not contain the
 
 1. Import `data/packages/slide_pilot_vision_data.json` in **Admin Panel → Functions**. Keep it disabled and non-global. Preserve the generated ID. The Pipe looks up this exact data Function after checking the signed-in account.
 2. Disable the existing chat Pipe, replace its code with `data/packages/slide_pilot_vision.py` and save. For a fresh installation, import `slide_pilot_vision.json` instead. Keep the Pipe private and confirm `ALLOWED_USERS`, `VISION_MODEL`, `EMBED_MODEL` and any `RERANK_MODEL`.
-3. Configure the separate renderer if required. Enable the chat Pipe. As an approved administrator, run `Check renderer` in **Slide Pilot Vision**, then `List decks`. Ask a title question and a diagram question. Expand the effort summary to see **extracted text only** or **render_slide_region**.
+3. Configure the separate renderer if required. Enable the chat Pipe. As an approved administrator, run `Check renderer` and `Check library` in **Slide Pilot Vision**, then `List decks`. Ask a title question and a diagram question. Expand the effort summary to see **extracted text only** or **render_slide_region**.
 
 For subsequent **code updates**, run `sh package.sh --code-only --id slide_pilot_vision --name "Slide Pilot Vision"` and replace only the chat Pipe's Python. This command makes no model calls and leaves the data Function unchanged.
 
@@ -115,9 +131,9 @@ Select **Slide Pilot** alone. Click the [Valves button beside the plus sign](doc
 |---|---|---|---|
 | Low | A title or a simple lookup | 30 seconds | First result |
 | Medium | A closer read of a single slide | 3 minutes | First result |
-| High (default) | Dense diagrams or an uncertain match | 15 minutes total | Up to three results, one at a time |
+| High (default) | Small type, charts, diagrams or uncertain matches | 15 minutes total | Up to three results, one at a time |
 
-High can recheck fine detail on the same slide and try another candidate when the reader reports missing or partial evidence. It keeps an answer with an unrelated caveat. If a later slide fails or times out, it preserves earlier partial findings with their sources. A confident mistake can still end the search early. Pinning one or two slides skips retrieval and keeps the model on those slides at every effort level.
+High can recheck fine detail on the same slide and try another candidate when the reader reports missing or partial evidence. It keeps an answer with an unrelated caveat. If a later slide fails or times out, it preserves earlier partial findings with their sources. High can recheck a confident matching answer using the paths on that page. Mistakes and early stops can still occur. Pinning one or two slides skips retrieval and keeps the model on those slides at every effort level.
 
 One line shows the current step and total elapsed minutes and seconds. It updates each second, keeps counting across candidates and disappears when the answer arrives. Expand the effort and duration below the answer for retrieval details. Live updates require an Open WebUI event connection.
 
@@ -131,18 +147,20 @@ High renders each PDF-backed candidate it reaches before asking Inkling to answe
 
 Low, Medium and two-page comparisons start with up to 8,000 characters of text and OCR per selected page. In this mode Inkling can answer from the text, request a whole page or choose a region with normalized coordinates and a long edge of 1,024 to 4,800 pixels. The tool binds the source to the selected pages. A region request also includes a full overview. A comparison can request both full pages.
 
-PDFium draws the region directly from the page, preserving vector detail and avoiding a full high-resolution page allocation for a small selection. Each image is limited to approximately 16 megapixels. A low-resolution embedded screenshot and provider-side image scaling can still limit accuracy. Gateways that reject native tool fields can use the validated JSON request fallback. Vision calls receive the question and images separately from the tool conversation.
+PDFium draws the region directly from the page, preserving vector detail and avoiding a full high-resolution page allocation for a small selection. Each image is limited to approximately 16 megapixels. A low-resolution embedded screenshot and provider-side image scaling can still limit accuracy. Gateways that reject native tool fields can use the validated JSON request fallback. The visual reader receives the question, views and compact page measurements. It does not receive the document planner’s transcript.
 
 ### How High decides whether to zoom
 
-The administrator Valve `HIGH_FULL_PAGE_FIRST` defaults to true, including on upgrades. Send `Check vision settings` as an approved admin to verify the saved value. Disable it to restore text-first reading on High. Either way, a missing visual summary can no longer block an otherwise valid detail request.
+High defaults to a full page first. As an approved administrator send `Check vision settings` to verify the saved value. Existing deployments keep their stored page order, byte and time limits. Those compatibility settings are hidden in the current form. A missing visual summary does not block an otherwise valid detail request.
 
 - **Full page first** shows the actual dimensions and encoded image size sent to Open WebUI. High starts at `VISION_MAX_IMAGE_EDGE` and applies the image budget before the request.
+- **Tool** entries name individual requests. In Auto, High can inspect text, regions, subjects, paths and strokes. A measured photo layout or certified PowerPoint attachment adds literal label zoom and any available object or endpoint details. A proposed path alone leaves the ordinary tool list intact.
+- **Connector check** records the automatic review of a matching question if the model has yet to inspect measured paths and a pass remains. Sending a verification image consumes a pass. The Standard diagram mode leaves the general text and region tools available.
 - **Skipped details** means the reader found the subject absent or gave no answer and no request to inspect further. High continues to the next candidate if one is available.
 - **Checking requested detail** means High will inspect the requested evidence within the remaining budget. Inkling can request a closer read even when it has no confirmed findings yet.
 - **Stopped details** means neither the overview nor the first closer read produced a supported finding. High moves on instead of spending the remaining passes searching that slide.
 
-High still stops at a complete answer, the slide limit or the shared deadline. Retrieval and document tools determine which candidates it reaches. To separate retrieval from reading, pin one slide and compare the page dimensions and result with the unpinned run. Inkling can still give different answers from identical images.
+High stops after a complete answer and any applicable connector check, at the slide limit or at the shared deadline. Retrieval and document tools determine which candidates it reaches. To separate retrieval from reading, pin one slide and compare the page dimensions and result with the unpinned run. Inkling can still give different answers from identical images.
 
 ### How a partial answer guides the next view
 
@@ -156,7 +174,7 @@ A question about one part of a slide can use all its passes there. When a slide-
 
 Keep `VISION_MAX_IMAGE_EDGE=4800` for the full resolution range. This shared Valve applies to every PDF render, including the first read, overviews, close-ups and High retries. It controls the maximum long edge of each individual image. Reduce it only for a known provider limit. `VISION_MAX_TOKENS` controls output tokens separately. A value of `0` omits that parameter from the Pipe's request.
 
-The Pipe measures the combined base64 image data before the High full-page first read and each PDF detail pass, including retries. `HIGH_DETAIL_IMAGE_MIB` defaults to 4 MiB. Text, JSON, text-first initial calls, comparisons and Low or Medium calls are outside this budget. The provider can also enforce other limits. Set the Valve to 0 to disable local byte sizing or raise it after testing a larger allowance.
+The Pipe measures the combined base64 image data before the High full-page first read and each PDF detail pass, including retries. `HIGH_DETAIL_IMAGE_MIB` defaults to 4 MiB. Text, JSON, text-first initial calls, comparisons and Low or Medium calls are outside this budget. The provider can also enforce other limits. Legacy saved byte limits continue to apply.
 
 When a request exceeds the budget, Slide Pilot first tries to make room for close-ups by shrinking the overview. It scales other images as needed and measures the encoded PNGs again. The summary reports the dimensions sent to WebUI, the combined size and **fitted from** when the original images were larger. Resizing can reduce fine detail. Check the model's answer against the source.
 
@@ -205,7 +223,7 @@ High asks the reader to follow connections through bends, diagonals, crossings a
 
 A partial answer that identifies unresolved matches can trigger another inspection within the configured time and pass limits. If the path continues outside the actual PDF page, Slide Pilot cannot recover the missing portion.
 
-The first page does not consume a detail pass. A close-up and a full-page trace use two passes. If the requested view after a close-up would repeat an exhausted set of overlapping views, High can use the trace there too. The same time and image limits apply.
+The first page does not consume a detail pass. A connector check, close-up and full-page trace each use one pass. Set `HIGH_DETAIL_RETRIES=3` to allow all three on the same slide. If the requested view after a close-up would repeat an exhausted set of overlapping views, High can use the trace there too. The same time and image limits apply.
 
 If a provider rejects several images with a generic HTTP 400 or 422 or reports an input limit, High can retry with one PNG. **Overview + close-up** keeps the complete page and the requested close-ups separated by gray gaps. For overlapping sections, the fallback may use the specifically clipped side together with the overview, or one complete page when the location is unclear. High avoids repeating the rejected image count or a larger count for that slide during that review. Authentication, authorization, rate limits and explicit content filtering do not trigger this fallback.
 
@@ -216,29 +234,40 @@ To update a 3.x folder installation, run `sh package.sh --code-only --folder --i
 
 Ask a normal question such as “How does the handoff change between Design.pptx and Operations.pdf?” Naming two files reserves candidates for each. The model can inspect either file, then hand the reader one page from each for a comparison. A supported comparison must cite both. You can also pin a pair directly with “Compare Design.pptx slide 4 with Operations.pdf page 7.”
 
-The Function packages seven read-only tools, their argument schemas and the [instructions sent to the model](pipe.py). Open WebUI needs no separate tool installation or MCP server. These tools are private to this Pipe. Users do not type tool names or enable them in chat.
+The Function includes the following read-only tools, their argument schemas and [instructions for the model](pipe.py). Open WebUI needs no separate tool installation or MCP server. The model chooses from the tools available for the current page and reading mode.
 
 | Model tool | What Inkling can do |
 |---|---|
 | `find_files` | Locate files by name or topic. An empty query lists up to 25 files. |
 | `get_file_outline` | Browse up to 30 headings in slide order, then continue at the indicated page. A short text excerpt stands in for a missing title. |
 | `search_slides` | Try alternate terms against text and OCR anywhere in scope, including outside the initial 25. |
+| `find_connections` | Search permitted pages for a path at one or two named endpoints. Results include page references, nearby text, landing locations and a continuation offset. An unnamed opposite endpoint is allowed. |
 | `read_text_file` | Inspect up to five consecutive pages of extracted text. |
 | `read_multiple_files` | Check two to five page references side by side. Both text tools return up to 1,200 characters per page and flag truncation. |
 | `read_presentation_document` | Choose one known reference or a pair for the reader. |
-| `render_slide_region` | Ask for source pixels at the resolution needed for the current question. |
+| `render_slide_region` | Ask for source pixels at the resolution needed for the current question during text-first reading. |
+| `inspect_region` | Zoom into one or two rectangles on this page, keeping the overview. High uses whole-slide percentages from the top left. |
+| `read_page_text` | Check text or OCR in excerpts of up to 3,200 characters, with a continuation offset. Check layout and units against the page. |
+| `inspect_endpoints` | See up to nine subjects with nearby labels. No measured line or readable OCR is required. |
+| `trace_connections` | See up to six route rows with unmarked endpoint crops and a highlighted path. Focus by label or location for up to two rows. |
+| `inspect_label` | Locate one or two literal labels and zoom into their surroundings. |
+| `inspect_connection_detail` | Inspect endpoint crops, possible alternative captions and proposed continuations when available. Proposals are unverified. |
+| `inspect_attachments` | Check the original PowerPoint object evidence for a selected connection when available. |
+| `inspect_strokes` | Compare a page or region with local contrast at the same scale. A region also includes the full overview. |
 
-In **Admin Panel → Functions → Slide Pilot → Valves**, `DOCUMENT_TOOLS` defaults to **Auto**. It starts tool selection for two named files, recognizable comparison or document questions, and empty searches. An ordinary lookup can go straight to the reader. If the first High read signals missing or partial evidence and there are alternatives to search, the model can look again, excluding that page. When there is only one ranked alternative left in the entire scope, High can read it directly. Choose **Always** to offer tools before every unpinned question, or **Off** for ranked reading alone. Pins, inventory and the `Search:` and `Keywords:` diagnostics bypass planning.
+In **Admin Panel → Functions → Slide Pilot → Valves**, `DOCUMENT_TOOLS` defaults to **Auto**. It starts tool selection for two named files, recognizable comparison or document questions, and empty searches. High also offers planning for a connection question with multiple candidates and indexed paths in scope. A graph on an unrelated page alone does not trigger planning. An ordinary lookup can go straight to the reader. If the first High read signals missing or partial evidence and there are alternatives to search, the model can look again, excluding that page. When there is only one ranked alternative left in the entire scope, High can read it directly. Choose **Always** to offer tools before every unpinned question, or **Off** for ranked reading alone. Pins, inventory and the `Search:` and `Keywords:` diagnostics bypass planning.
 
-The configured vision model chooses the tools in a separate low-effort, text-only conversation. Each question allows one planning session of up to six tool calls in 30 seconds. Initial planning adds time before vision. Recovery shares the remaining High budget. If the first native tool request is rejected or returns no calls, the Pipe can request JSON actions with the same validation. Failed planning keeps the ranked results. The timer shows progress and the expanded effort summary records tool names. The model decides which tools it needs.
+The configured vision model chooses document retrieval tools in a separate low-effort, text-only conversation. Each question allows one planning session of up to six tool calls in 30 seconds. Initial planning adds time before vision. Recovery shares the remaining High budget. If the first native tool request is rejected or returns no calls, the Pipe can request JSON actions with the same validation. Failed planning keeps the ranked results. The timer shows progress and the expanded effort summary records tool names. The model decides which tools it needs.
 
-Tools can read only visible slides in the package, restricted to exact filenames when supplied. They cannot open local paths or download files. A visual read gets the question and complete images with source labels for comparisons. Tool transcripts and earlier guesses stay out of the visual request. A visual comparison sends one full image per selected page. The separate High detail pass applies to single-slide reads.
+The **page tools** run during single-page High reading, including on pins and with document planning turned off. Each action shares `HIGH_DETAIL_RETRIES` with ordinary detail crops and automatic checks. The default allows two additional reads per page. Zero disables these tools and detail review. The reader can answer immediately. A tool result can lead to a different tool, with at most 24 prior path records and 24 subject locations retained on that page. If the provider explicitly rejects native tools, the same schemas are available through validated JSON. Invalid and duplicate requests consume a pass without running the tool. A rejected sheet can be resized once. All reads share the High deadline.
+
+Tools can read only visible slides in the package, restricted to exact filenames when supplied. They cannot open local paths or download files. A visual read gets the question and complete images with source labels for comparisons. Document planning transcripts and earlier answer guesses stay out of the visual request. A visual comparison sends one full image per selected page. The separate High detail pass applies to single-slide reads.
 
 ## Optional Nemotron 3.5 reranking
 
 1. Register the reranker on the existing server-managed Open WebUI connection and grant the intended users access. Set the Function's `RERANK_MODEL` to its exact registered ID, including any WebUI prefix. An example served ID is `nvidia/Nemotron-3.5-Rerank-1B-BF16`. A blank value disables reranking. No packaging change, extra URL or API key is needed.
 2. Source libraries always rerank extracted text so scoring 25 candidates requires no page rendering. The Pipe derives `/team/classify` from a base ending in `/team/v1` and reuses the connection's authentication. It follows [NVIDIA’s Nemotron 3.5 Rerank 1B serving guide](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-1B-BF16) and expects one raw score per query and document pair.
-3. Test with `Search: Tell me about "Your exact slide title"`. Look for the number reranked, elapsed time, the top five and each candidate's initial and reranker positions. Exact PowerPoint titles take priority, followed by exact opening phrases and contiguous phrase matches. A two-file comparison also preserves a place for each file. Duplicate titles can still be ambiguous.
+3. Test with `Search: Tell me about "Your exact slide title"`. Look for the number reranked, elapsed time, the top five and each candidate's initial and reranker positions. Exact PowerPoint titles take priority, followed by exact opening phrases and contiguous phrase matches. Next come explicitly requested connections, co-occurring label pairs and identifier matches. A two-file comparison also preserves a place for each file. Duplicate titles can still be ambiguous.
 
 The Pipe scores up to 25 candidates with up to four requests in flight per question. It keeps five and skips scoring when there is only one match. The default `RERANK_TIMEOUT_SECONDS` is 60 for the entire batch, in addition to the reading budget. On error or timeout it discards partial scores, reports the fallback and uses the previous order. The `RERANK_IMAGES` setting applies only to legacy packages.
 
@@ -246,9 +275,11 @@ The Pipe scores up to 25 candidates with up to four requests in flight per quest
 
 | Message | What it checks |
 |---|---|
+| `Check library` | Approved administrators can check index coverage, including incomplete pages. Folder mode also verifies source PDFs and tests local rendering. |
 | `List decks` | Shows the available decks and whether hybrid search includes slide image vectors. Calls neither model. |
+| `Trace: routing.pptx slide 2` | Checks the measured geometry and landing labels on a single page without a model call. |
 | `Search: Where does Saffron route a label mismatch at Canyon depot?` | Shows up to five candidates and their keyword, identifier, text and image ranks where available. Uses at most one query embedding and optional reranking. Skips Inkling. |
-| `High: Where does Saffron route a label mismatch at Canyon depot?` | Reads slides independently and requests visual evidence as needed. |
+| `Where does Saffron route a label mismatch at Canyon depot?` | Reads slides independently and requests visual evidence as needed. |
 | `Low: In routing.pptx slide 2, what is the title?` | Reads the specified slide directly. |
 | `Compare the arrows on slides 2 and 3 in flows.pptx` | Sends two full slides together. The provider must accept two images. |
 | `Keywords: Where is Juniper?` | Skips query embedding, reranking and document tools for this turn. |
@@ -287,7 +318,7 @@ sh package.sh --extract data/packages/slide_pilot_vision_data.py --deck "YourDec
 
 The commands below create two Functions. For a large collection on the WebUI host, follow [folder mode](#large-libraries-on-the-webui-host) instead.
 
-On the preparation machine, keep your working Dockerfile, `pilot.sh` and local image. The `package.sh` script mounts the current Python files into the existing image. Set `SLIDE_PILOT_IMAGE` in your shell if its tag differs from `localhost/slide-pilot:latest`. Set `ENGINE=podman` if needed. See [build instructions](BUILD.md) for a fresh image, RHEL 9, a private redhat.repo and pip certificates.
+On the preparation machine, use the updated source and [build the image](BUILD.md) once. The default tag is `localhost/slide-pilot:visual-v1`. The packager mounts current Python files. Set `SLIDE_PILOT_IMAGE` only to choose a different compatible image. Set `ENGINE=podman` when needed. A legacy image can still run basic extraction with a warning when enhanced OCR is unavailable.
 
 1. Place only the intended, trusted `.pptx` and `.pdf` files directly in `decks/`. Wait for transfers to finish. The folder is scanned without subdirectories. Hidden PowerPoint slides are skipped.
 2. Run the following in the project directory, one build at a time per ID.
@@ -314,7 +345,7 @@ The default job has networking disabled. It does not need `.env` or Nemotron. If
 
 ### Test Nemotron 3.5 Embed 8B on vLLM
 
-Start on the packaging machine. Keep your existing image, Dockerfile, `pilot.sh`, API key and CA. Update the packager scripts in the project. If creating a new `.env`, use `.env.example` as a starting point. Check these entries in your local `.env` and remove any old `EMBED_URL` override unless you have an explicit route from your gateway administrator.
+Start on the packaging machine. Keep your credentials and CA private. Update the packager source and [build the image](BUILD.md) before preparing your hybrid library.
 
 ```ini
 EMBED_BASE=https://gateway.example.org/team/v1
@@ -362,4 +393,4 @@ sh package.sh --hybrid --id slide_pilot_vision --name "Slide Pilot Vision"
 
 ## Deployment limits
 
-The Pipe uses the last user message. Ranking combines phrase and title matches, BM25, identifiers and optional vector channels. The small chat Function includes [pipe.py](pipe.py) and [slide_core.py](slide_core.py). In two-Function mode the Data Function holds a compressed library, which is decoded in server memory. Large uploads may hit browser, proxy, database or memory limits. Folder mode keeps source PDFs on disk. A citation identifies a source selected for the request. Verify consequential answers against the original presentation.
+The Pipe uses the last user message. Ranking combines phrase and title matches, measured paths, requested label pairs, BM25, identifiers and optional vector channels. The small chat Function includes [pipe.py](pipe.py), [slide_core.py](slide_core.py), [connector_evidence.py](connector_evidence.py) [raster_trace.py](raster_trace.py) and [page_evidence.py](page_evidence.py). In two-Function mode the Data Function holds a compressed library, which is decoded in server memory. Large uploads may hit browser, proxy, database or memory limits. Folder mode keeps source PDFs on disk. A citation identifies a source selected for the request. Verify consequential answers against the original presentation.
