@@ -1,0 +1,6 @@
+numpy==1.26.4
+Pillow==12.3.0
+opencv-python-headless==4.11.0.86
+pypdfium2==5.15.2
+onnxruntime==1.23.2
+mcp==1.30.0

@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>@@TITLE@@ · Slide Pilot</title>
+<style>
+*{box-sizing:border-box}
+:root{font:15px/1.45 system-ui, sans-serif;color:#152a32;background:#f4f3ee;--green:#106453;--muted:#566761;--rule:#d9dcd6;--black:#142f31}
+body{margin:0}button,select{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,select:focus-visible,canvas:focus-visible{outline:3px solid #2f75dc;outline-offset:2px}
+button{border:1px solid transparent;border-radius:6px;background:none;padding:8px 12px}
+button:hover{background:#e4e9e3}button[aria-pressed=true]{color:#fff;background:var(--green)}
+h1,h2,p{margin:0}header{background:var(--black);color:white}
+nav,main{width:min(96vw,1530px);margin:auto}nav,.picker,.tabline,.headline,.foot,.tabs,.tools,.join,.count{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+nav{min-height:74px;justify-content:space-between;padding:11px 0}
+.brand{display:flex;align-items:center;gap:10px;font-size:20px;font-weight:650;letter-spacing:-.55px}
+.brand svg{flex-shrink:0}.brand small{font-size:14px;font-weight:450;letter-spacing:0;color:#cbd9d0;border-left:1px solid #61807a;padding-left:14px;margin-left:6px}
+#models{display:flex;gap:2px;background:#0e2323;border-radius:9px;padding:4px}
+#models button{font-weight:580;font-size:14px;color:#d5e4dd;padding:8px 17px}
+#models button:hover{background:#24494a}
+#models button[aria-pressed=true]{color:var(--black);background:#e9f6e8}
+main{padding:26px 10px 35px}
+.headline{justify-content:space-between;gap:20px;align-items:flex-start;margin-bottom:22px}
+.title{flex:1 1 500px;min-width:0}
+.kicker,h2,figcaption{font-size:11px;font-weight:750;letter-spacing:1.45px;text-transform:uppercase;color:var(--muted)}
+h1{font-size:clamp(19px,1.8vw,29px);line-height:1.28;font-weight:600;letter-spacing:-.65px;overflow-wrap:anywhere;margin-top:6px;max-width:1020px}
+.picker{align-self:center;gap:5px}
+.picker button{border:1px solid #cdd4cb;background:#fff;height:40px;min-width:40px;display:grid;place-items:center}
+.picker button:hover{background:#e0ece3}.picker button:disabled{cursor:default;opacity:.4}
+select{border:1px solid #cdd4cb;border-radius:6px;height:40px;background:#fff;max-width:min(63vw,300px);padding:0 29px 0 12px;font-size:14px}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(318px,27vw,438px);gap:18px;align-items:start}
+.panel{background:#fff;border:1px solid #d7dcd5;border-radius:12px;overflow:hidden;box-shadow:0 2px 3px #203a2412}
+.tabline{padding:12px 17px;justify-content:space-between;min-height:60px}
+.tabline strong{font-size:15px;overflow-wrap:anywhere}.tabs{gap:4px}
+.tabs button{font-size:13px;font-weight:580;padding:7px 11px;line-height:1.25}
+#enlarge{padding:6px 10px;border:1px solid #cbd4cd}
+.drawing{position:relative;display:grid;place-items:center;background:#e9e8e1;border-block:1px solid var(--rule);overflow:hidden}
+#sheet{max-height:61vh;width:100%;object-fit:contain;display:block;touch-action:pan-y;cursor:zoom-in}
+#graphic{min-width:0}
+.strip{padding:16px;display:grid;grid-template-columns:1fr 52px 1fr;align-items:center}
+figure{margin:0;min-width:0}figcaption{margin-bottom:8px;display:flex;align-items:center;gap:7px}
+figcaption:before{content:'';width:10px;height:10px;border-radius:50%;background:#9d42da}
+#dst:before{background:#158b73}#detailA,#detailB{max-height:132px;display:block;width:100%;border-radius:5px;border:1px solid var(--rule);background:#f4f5f1;object-fit:contain}
+.join{justify-content:center;color:#95a89d;font-size:23px}
+figcaption b{letter-spacing:0;text-transform:none;color:var(--black);font-size:14px;min-width:0;overflow-wrap:anywhere}
+.foot{font-size:13px;color:#586963;padding:0 18px 15px 18px;min-height:26px}
+.meta{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:19px 20px;border-bottom:1px solid var(--rule)}
+.meta h2{font-weight:670;color:#123b34;font-size:20px;letter-spacing:-.6px;text-transform:none}
+.count{font-weight:550;color:var(--green);font-variant-numeric:tabular-nums;white-space:nowrap;font-size:13px}
+#matches{padding:8px;max-height:55vh;overflow-y:auto}
+.pair{display:grid;grid-template-columns:minmax(0,.96fr) 20px minmax(0,1.1fr);gap:10px;text-align:left;align-items:center;width:100%;padding:13px 12px;margin:2px 0;color:#293332;overflow-wrap:anywhere;border:1px solid transparent;font-size:14px}
+.pair[aria-pressed=true]{border-color:#b6dbca;color:#124d41;background:#e4f3ed}
+.pair strong{font-weight:650}.pair:before{display:none}.pair em{font-style:normal;color:#799387;font-size:19px;text-align:center}
+.gap span{color:#80511c}.inferred span::after{content:' †';color:#a56711}.gap[aria-pressed=true]{border-color:#e6c99a;background:#fbf3df;color:#6a4118}
+.explain{padding:16px 20px;font-size:14px;border-top:1px solid var(--rule);background:#fbfbf8}
+#note{margin:8px 0;color:#405450;overflow-wrap:anywhere;min-height:42px}
+#caution{color:#814f20;margin:9px 0}
+.tech{border-top:1px solid var(--rule);padding:15px 20px}summary{font-size:13px;cursor:pointer;font-weight:600}
+#method{margin-top:8px;font-size:13px;color:#50645c}
+dialog{width:min(96vw,2100px);padding:8px;border:0;border-radius:10px}dialog::backdrop{background:#0c2324de}
+dialog button{border:1px solid #d0dbd7}.modalbody{max-height:78vh;overflow:auto}
+#full{display:block;max-width:none;cursor:zoom-in}
+#zoomText{min-width:58px;display:inline-block;text-align:center;font-size:14px}
+#quick{border-top:1px solid var(--rule);padding:16px 20px;font-size:14px;line-height:1.46}
+#quick b{color:#344d46}#quick small{display:block;font-size:12px;color:var(--muted);margin-top:3px}
+#notice{margin:0 0 14px 0;color:#45685f;font-size:13px}
+#modal .tabline{flex-wrap:wrap;gap:8px}
+@media(max-width:480px){#modal .tabs{flex-wrap:wrap}#modal strong{font-size:15px}.picker select{max-width:56vw}}
+@media(max-width:1100px){.layout{grid-template-columns:minmax(0,1fr) 315px;gap:12px}nav,main{width:96vw}main{padding:20px 0}.tabline{padding:10px}.picker{margin-left:auto}.pair{gap:5px}.strip{padding:10px;grid-template-columns:1fr 35px 1fr}}
+@media(max-width:850px){.layout{display:flex;flex-direction:column}.layout>*{width:100%}nav,main{width:94vw}.headline{gap:13px}.picker{margin-left:0}.strip{grid-template-columns:1fr 23px 1fr}.join{font-size:17px}.brand small{font-size:13px}.meta{padding:12px 16px}#matches{max-height:none}.pair{padding:9px 12px}.headline{margin-bottom:15px}.foot{padding:0 12px 12px}figcaption{font-size:10px;align-items:flex-start;flex-direction:column;gap:1px;letter-spacing:1px}figcaption:before{display:none}figcaption b{font-size:13px}.tabline{gap:5px}.tabs{gap:3px}#models button{padding:7px 11px;font-size:13px}}
+#observations{width:100%;border-top:1px solid var(--rule);background:#f3f7f5;text-align:left;color:#145443;font-weight:650;padding:15px 20px;border-radius:0}
+#observations:hover{background:#e7f4ec}
+#activity{width:min(1150px,97vw);padding:0;max-height:94vh;color:#153d36}
+#activity .tabline{border-bottom:1px solid var(--rule);flex-wrap:wrap;padding:14px 18px;gap:10px}
+#activity h2{font-size:16px;color:var(--black);letter-spacing:0;text-transform:none}
+#activity .tabs{align-items:center;display:flex;flex-wrap:wrap;gap:6px}
+#stepLabel{font-size:14px;color:var(--muted);margin:0 6px}
+#activityBody{display:grid;grid-template-columns:minmax(0,1fr) minmax(260px,31%);gap:18px;padding:15px 18px 20px;align-items:start}
+#images{max-height:73vh;overflow:auto;background:#ebede7;border-radius:5px}
+#images img{display:block;width:100%;height:auto;margin:auto}
+#stepText{margin:10px 0 15px;max-height:44vh;overflow:auto;font:14px/1.42 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+#stepCaution,#stepIntro{font-size:14px;color:#496059;line-height:1.48}
+#stepIntro{margin-bottom:20px}
+@media(max-width:760px){#activityBody{display:block}#images{max-height:43vh;margin-bottom:14px}#stepText{max-height:24vh}#activity .tabline{padding:10px}#stepIntro{margin-bottom:12px}}
+</style>
+</head>
+<body>
+<header><nav>
+<div class="brand"><svg width="36" height="32" viewBox="0 0 36 32" aria-hidden="true"><rect x="1" y="3" width="33" height="25" rx="4" stroke="#b7dbcb" stroke-width="1.8" fill="none"/><path d="M8 20H17L17 11H27" stroke="#e8f4bc" stroke-width="2.4" fill="none"/><circle cx="8" cy="20" r="3" fill="#fff"/><circle cx="27" cy="11" r="3" fill="#fff"/></svg>Slide Pilot<small>@@TITLE@@</small></div>
+<div id="models" aria-label="Reader"></div>
+</nav></header>
+<main>
+<section class="headline">
+<div class="title"><div class="kicker" id="context">Question</div><h1 id="task"></h1></div>
+<div class="picker">
+<button id="prev" aria-label="Previous page">&#8592;</button>
+<select id="pages" aria-label="Choose a slide"></select>
+<button id="next" aria-label="Next page">&#8594;</button>
+</div>
+</section>
+<div id="notice" hidden></div>
+<div class="layout">
+<section class="panel" id="graphic">
+<div class="tabline"><strong id="label"></strong><div class="tabs">
+<button id="trace" aria-pressed="true">Show path</button><button id="source" aria-pressed="false">Original</button>
+<button id="enlarge">Enlarge ↗</button></div></div>
+<div class="drawing"><canvas id="sheet" tabindex="0" role="img" aria-label="Selected slide with its measured path"></canvas></div>
+<div class="strip">
+<figure><figcaption id="src"><span id="firstLabel">Item</span> <b id="from"></b></figcaption><canvas id="detailA" aria-label="Close-up at the first endpoint"></canvas></figure>
+<div class="join" aria-hidden="true" id="join">→</div>
+<figure><figcaption id="dst"><span id="secondLabel">Match</span> <b id="to"></b></figcaption><canvas id="detailB" aria-label="Close-up at the other end"></canvas></figure>
+</div>
+<div class="foot" id="hint">Choose a row to inspect its route. Both close-ups show the original pixels.</div>
+</section>
+<aside class="panel">
+<div class="meta"><h2 id="heading">Matches</h2><div class="count" id="count"></div></div>
+<div id="matches" aria-label="Matches"></div>
+<div class="explain" aria-live="polite">
+<h2>Evidence</h2><p id="note"></p><p id="caution"></p>
+</div>
+<div id="quick" hidden><b>Single-view comparison</b><p id="before"></p><small>The same model answered the same question in a separate run with one image of the slide.</small></div>
+<button id="observations" hidden>See what the reader examined ↗</button>
+<details class="tech"><summary id="timing">Reader activity</summary><p id="method"></p></details>
+</aside>
+</div>
+</main>
+<dialog id="activity" aria-label="Recorded visual observations">
+<div class="tabline"><h2 id="stepTitle">Visual observation</h2>
+<div class="tabs"><button id="stepBack" aria-label="Previous step">←</button><span id="stepLabel"></span><button id="stepAhead" aria-label="Next step">→</button><button id="stepClose">Close</button></div>
+</div>
+<div id="activityBody"><div id="images"></div><div>
+<p id="stepIntro"></p>
+<h2>Recorded response</h2><pre id="stepText"></pre>
+<p id="stepCaution">These are intermediate observations. They can contain mistakes. The final table also checks the labeled regions and the strokes between them.</p>
+</div></div>
+</dialog>
+<dialog id="modal"><div class="tabline"><div class="tabs"><button id="fit">Fit</button><button id="less" aria-label="Zoom out">−</button><span id="zoomText"></span><button id="more" aria-label="Zoom in">+</button></div><div class="tabs"><button id="toggle">Original</button><button id="close">Close</button></div></div><div class="modalbody" id="scroll" tabindex="0"><canvas aria-label="Zoomed slide" id="full"></canvas></div></dialog>
+<script id="data" type="application/json">@@DATA@@</script>
+<script>
+'use strict';
+const pages = JSON.parse(document.getElementById('data').textContent);
+const el=id=>document.getElementById(id), say=(id,value)=>el(id).textContent=value;
+let page=0,reader='',selected=0,mark=true,current,source;
+const title=r=>r.title+' · '+r.slide;
+pages.forEach((p,i)=>el('pages').add(new Option(title(p.results[0]),String(i))));
+function button(parent,label,action,on){
+  const b=document.createElement('button');b.textContent=label;b.setAttribute('aria-pressed',String(on));b.onclick=action;el(parent).append(b);return b;
+}
+function piece(c,pts,color,width){
+  if(!pts||pts.length<2)return;
+  c.strokeStyle=color;c.lineWidth=width;c.lineJoin='round';c.lineCap='round';c.beginPath();
+  c.moveTo(...pts[0]);for(const p of pts.slice(1))c.lineTo(...p);c.stroke();
+}
+function end(c,b,p,color){
+  const [x,y,u,v]=b;
+  for(const [a,w] of [['#fff',8],[color,4]]){
+    c.lineWidth=w;c.strokeStyle=a;c.strokeRect(x-8,y-7,u-x+16,v-y+14);
+  }
+  if(!p)return;
+  c.beginPath();c.arc(...p,9,0,Math.PI*2);c.fillStyle=color;c.fill();c.strokeStyle='#fff';c.lineWidth=4;c.stroke();
+}
+function detail(id,b,p){
+  const box=b.slice();
+  if(p){box[0]=Math.min(p[0],b[0]);box[2]=Math.max(p[0],b[2]);box[1]=Math.min(p[1],b[1]);box[3]=Math.max(p[1],b[3]);}
+  const mid=[(box[0]+box[2])/2,(box[1]+box[3])/2],w=Math.min(source.width,Math.max(240,box[2]-box[0]+95,(box[3]-box[1]+70)*2.85)),h=Math.min(source.height,w/2.85);
+  const x=Math.round(Math.max(0,Math.min(mid[0]-w/2,source.width-w))),y=Math.round(Math.max(0,Math.min(mid[1]-h/2,source.height-h)));
+  const tile=el(id);tile.width=720;tile.height=252;
+  tile.getContext('2d').drawImage(source,x,y,w,h,0,0,720,252);
+}
+const descriptions={native:'The original drawing contains a stroke connecting these endpoints. The renderer checked that it contributes visible pixels.',color:'Isolating the stroke color separates this path from nearby marks.',larger:'A larger render helped separate strokes and find the two contacts.',smaller:'A smaller render helped suppress background details around this path.',ridges:'A local contrast check followed the stroke through the diagram.',standard:'The stroke meets the two indicated objects.',strong:'A high-contrast pass separates this stroke from lighter marks.',sensitive:'A sensitive pass located the fine marks between these endpoints.'};
+Object.assign(descriptions,{
+  'facing panels':'The line advances between the facing edges of two divided panels.',
+  'overlapping strokes':'A second color ends at the junction. The darker shadow on one arm is consistent with two overlapping strokes.',
+  'outline contacts':'This line meets the borders of both named panels.',
+  'shared branch':'The endpoints share a measured branch. Other subjects on the same drawing need their own paths.',
+  'landmarks':'The line tips were checked against the nearby markers.',
+  'hollow arrows':'The reader traced the edges of an outlined arrow.',
+  'printed shafts':'The line was traced separately from the picture captions.',
+  'curved ink':'A colored curve runs between the two sites.',
+  'arrows and artwork':'The arrow was traced between the boundaries of two pictures.',
+  'color trace':'The reader followed the colored ink between two local markers.',
+  overlay:'Separate, visible line objects form one path. The reader checked their color, continuity and both contacts.',
+  bend:'Separate horizontal and vertical segments meet at measured bends.',
+  socket:'The path meets two visible sockets. The cable was checked at both ends.',
+  covered:'A note covers a portion of the route. The strokes align on both sides.',
+  covered_head:'A note covers the approach. The two shafts line up with an arrowhead that matches others landing on this object.',
+  panel:'Following the visible boundaries separates this route from adjacent panels.',
+  direct:'Cross sections along the line confirm a stroke between the endpoints.',
+  pulse:'Repeated marks form a regular dashed path between the endpoints.',
+  curve:'A trace from the remaining contact follows continuous ink to the other end.',
+  smooth:'The reader checked both ends of this curve separately, then verified that visible ink follows the curve through each crossing.',
+  axes:'The straight sections continue into verified turns.',
+  pattern:'The stroke detector separates connector marks from nearby panels and labels.',
+  interval:'The gap fits a repeated dash pattern on this page. The amber section is inferred.',
+  solid:'A continuous stroke reaches the two contacts.',
+  broken:'A second image pass isolated the patterned stroke.',
+  outer:'A trace stops at the visible borders of the two panels.',
+  pigment:'The same line color reaches both object boundaries along the selected path.',
+  bare:'A stroke reaches both subjects without passing through a named panel.',
+  white:'The path was traced after suppressing nearby panel boundaries.'
+});
+const inferred=r=>r.parts.some(v=>v.kind==='inferred');
+const symmetric=()=>current.photo||current.network;
+function paint(){
+  if(!source||!source.complete||!source.naturalWidth)return;
+  const r=current.rows[selected],c=el('sheet').getContext('2d');
+  c.canvas.width=source.width;c.canvas.height=source.height;c.drawImage(source,0,0);
+  if(r){
+    const a=current.labels[r.a],b=current.labels[r.b],ends=r.ends||[];
+    const color=b?'#8533bc':'#a56711',open=r.open_trace?.ends;
+    const start=ends[0]||open?.[0],tip=ends[1]||open?.[1];
+    if(mark){
+      c.fillStyle='rgba(255,255,255,0.09)';c.fillRect(0,0,source.width,source.height);
+      for(const [ink,w] of [['#ffffffef',12],['#193c37',8],[null,4]]){
+        for(const v of r.parts)piece(c,v.pts,ink||(v.kind==='trace'?'#27dd96':'#ffba38'),w);
+      }
+      end(c,a.box,start,color);
+      if(b)end(c,b.box,tip,'#00785f');
+      if(r.gap||open){
+        for(const pt of r.gap||[tip]){
+          c.beginPath();c.arc(...pt,10,0,Math.PI*2);c.strokeStyle='#ffffff';c.lineWidth=7;c.stroke();
+          c.strokeStyle='#b3630b';c.lineWidth=4;c.stroke();
+        }
+      }
+    }
+    say('firstLabel',symmetric()?'Subject':'Item');
+    say('secondLabel',b?(symmetric()?'Linked to':'Match'):r.gap?'Break':open?'Loose end':'Status');
+    say('from',a.name);say('to',b?b.name:r.status);
+    detail('detailA',a.box,start);
+    if(b)detail('detailB',b.box,tip);
+    else if(r.gap)detail('detailB',[...r.gap[0],...r.gap[0]],r.gap[1]);
+    else if(open)detail('detailB',[...tip,...tip]);
+    else{
+      const [x,y,u,v]=a.box;
+      detail('detailB',[x-160,y-70,u+160,v+70]);
+    }
+    say('join',b?(symmetric()?'↔':'→'):'–');
+    let note='';
+    if(b){
+      if(!r.route.length)note='Only endpoints are highlighted. The selected stroke could not be drawn as a single walk.';
+      else note=descriptions[r.stage]||descriptions[(r.stage||'').split('_')[0]]||'The measured route reaches both endpoints.';
+      if(r.junction)note+=' The selected branch passes through a junction.';
+      if(r.stage==='pigment'&&r.interval)note+=' The amber stretch is inferred where overlapping ink obscures the line color.';
+      if(inferred(r)&&!r.interval){
+        const shared=['overlapping strokes','facing panels'].includes(r.stage);
+        note+=shared?' The amber portion is shared. Which route uses it is inferred.':r.bridges?.some(b=>b.note)?' A note covers the amber section. The path there is inferred.':' The amber section is inferred. Check the original image at that location.';
+      }
+      if(r.intermittent)note+=' The overlay follows the centerline across spaces in the dashes.';
+      if(r.trimmed_ends)note+=' A close check of the original pixels recovered the end of the line near a border.';
+    }else if(r.gap)note='The second close-up shows a break between the two marked ends. No match was assigned.';
+    else if(open)note='The amber trace ends before it reaches another subject. The second close-up shows where it stops.';
+    else note=r.reason==='unconnected'?'No complete path to a destination was found. The second close-up shows nearby context.':r.reason==='single'?'A possible line appeared in only one view. The reader withheld the link.':'The available traces disagree or are incomplete. The reader withheld the link.';
+    if(!b&&r.rejection==='Clear margin around the repeated object')note='The reader checked the same kind of object elsewhere on the slide. The margin around this one shows no incoming or outgoing line.'
+    if(!b&&r.rejection==='Different paint ends at an unmarked crossing')note='The original color stops here. A different line continues through the crossing, with no visible junction.';
+    if(!b&&r.rejection==='Overlapping curves separate without a marked junction')note='The curves overlap and separate again. Only one continues to the destination. No marked junction joins the two.';
+    say('note',note);
+    const found=Object.prototype.hasOwnProperty.call(current.quick,a.name);
+    el('quick').hidden=!found;
+    if(found){
+      const value=current.quick[a.name];
+      const answer=value==='-'?'No match':value==='?'?'Unresolved':value;
+      say('before',a.name+' → '+answer);
+    }
+  }else{
+    say('note',current.state==='no_links'?'The reader could not verify a direct connection.':'No assignment was established on this slide.');
+    el('quick').hidden=true;document.querySelector('.strip').style.display='none';
+  }
+  el('trace').setAttribute('aria-pressed',String(mark));el('source').setAttribute('aria-pressed',String(!mark));
+  say('toggle',mark?'Original':'Show path');
+  if(el('modal').open){const f=el('full');f.width=source.width;f.height=source.height;f.getContext('2d').drawImage(c.canvas,0,0);}
+}
+function pick(k){
+  selected=k;mark=true;
+  [...el('matches').children].forEach((b,i)=>b.setAttribute('aria-pressed',String(i===k)));paint();
+}
+function show(i,name,keep){
+  page=i;el('pages').value=String(i);
+  function identity(r){
+    const labels=[current.labels[r.a].name,current.labels[r.b]?.name||''];
+    return JSON.stringify(symmetric()?labels.sort():labels);
+  }
+  const prev=keep&&current.rows[selected]&&identity(current.rows[selected]);
+  const repeat=prev&&current.rows.slice(0,selected).filter(r=>identity(r)===prev).length;
+  const subject=prev&&current.labels[current.rows[selected].a].name;
+  current=pages[i].results.find(v=>v.reader===name)||pages[i].results[0];reader=current.reader;
+  const same=current.rows.flatMap((r,k)=>prev&&identity(r)===prev?[k]:[]);
+  selected=same[repeat]??Math.max(0,current.rows.findIndex(r=>current.labels[r.a].name===subject));
+  if(!prev){
+    const preferred=current.rows.findIndex(r=>current.labels[r.a].name===current.highlight);
+    const k=current.rows.findIndex(r=>r.b!=null);
+    selected=preferred>=0?preferred:Math.max(k,0);
+  }
+  el('notice').hidden=!current.playback;
+  say('notice',current.playback?'Offline playback · Measured again using recorded model observations.':'');
+  if(current.assisted)say('notice','Development example · Names and transcriptions supplied. Physical links measured from the slide. No language model ran.');
+  mark=true;el('prev').disabled=i===0;el('next').disabled=i===pages.length-1;
+  document.querySelector('.picker').style.display=pages.length>1?'flex':'none';
+  document.querySelector('.strip').style.display=current.rows.length?'grid':'none';
+  el('models').replaceChildren();el('matches').replaceChildren();
+  for(const r of pages[i].results)button('models',r.model,()=>show(page,r.reader,true),reader===r.reader);
+  say('label',title(current));say('task',current.question);
+  say('context',pages.length>1?'Question '+(page+1)+' of '+pages.length:'Question');
+  say('heading',current.network?'Direct links':current.photo?'Picture pairs':'Matches');
+  const n=current.rows.filter(r=>r.b!=null).length;
+  say('count',symmetric()?n+(n===1?' pair':' pairs'):n+' of '+current.rows.length+' linked');
+  for(const [k,r] of current.rows.entries()){
+    const b=button('matches','',()=>pick(k),k===selected);
+    b.className='pair'+(r.b==null?' gap':inferred(r)?' inferred':'');
+    const left=document.createElement('strong'),right=document.createElement('span'),direction=document.createElement('em');
+    left.textContent=current.labels[r.a].name;direction.textContent=r.b==null?'–':symmetric()?'↔':'→';
+    right.textContent=r.b==null?r.status:current.labels[r.b].name;
+    b.append(left,direction,right);
+  }
+  const cautions=[];
+  if(current.numbered)cautions.push('Picture numbers identify crops. The names at both ends are unverified.');
+  if(current.rows.some(inferred))cautions.push('† Includes an inferred section. Select the pair to inspect it.');
+  if(current.network&&n)cautions.push('Each direct link is listed once. The order does not imply direction.');
+  if(current.photo)cautions.push('The photos do not establish direction. Only complete pairs are shown.');
+  if(current.issue)cautions.push('Some proposed labels or traces could not be verified. This list may be incomplete.');
+  if(current.reviewContacts&&current.reviewContacts.length)cautions.push('A second trace could not confirm the endpoints in rows '+current.reviewContacts.join(', ')+'. Check the original slide.');
+  say('caution',cautions.join(' '));
+  say('hint',current.rows.length?'Choose a row to inspect its route. Both close-ups show the original pixels.':'Select Enlarge to examine the original slide.');
+  el('matches').scrollTop=0;
+  const chosen=el('matches').children[selected];
+  if(chosen)el('matches').scrollTop=Math.max(0,chosen.getBoundingClientRect().top-el('matches').getBoundingClientRect().top-el('matches').clientHeight/2);
+  say('timing',current.parts.length+(current.playback?' recorded model ':' model ')+(current.parts.length===1?'call':'calls')+(current.playback?'':' · '+current.elapsed.toFixed(1)+' s'));
+  if(current.assisted)say('timing','Visual tracing comparison');
+  el('observations').hidden=!current.steps.length;
+  const activity={select:'Select a slide',subjects_inventory:'Locate named subjects',direction:'Confirm group order',inventory:'Whole-slide inventory',transcribe:'Enlarged caption sheet',describe:'Check group categories',role_examples:'Check examples from both groups',subjects:'Photo close-ups'};
+  say('method',current.parts.map(k=>activity[k]||k).join(' → '));
+  const img=new Image();source=img;img.onload=()=>{if(img===source)paint();};img.src=pages[i].image;
+}
+let step=0;
+const stages={
+  inventory:['Inventory the whole slide','The model proposes two groups. Their order can be reversed. The reader checks the labels and the layout before assigning roles.'],
+  transcribe:['Read enlarged captions','The numbers identify crops. A question mark means the model could not name a region. Some crops contain symbols or pictures.'],
+  select:['Search the deck','Choose a view by its number above the picture. Zero means none of the pages on this sheet fits the question.'],
+  subjects_inventory:['Identify diagram subjects','The model identifies the slide type and proposes subject names. A separate measurement follows the lines.'],
+  describe:['Check subject categories','The model examines the type of object in each group.'],
+  role_examples:['Check both orientations','The reader compares candidate starting and ending labels with the question.']
+};
+function viewStep(k){
+  if(k<0||k>=current.steps.length)return;
+  step=k;const rec=current.steps[k];
+  const [label,help]=stages[rec.stage]||['Visual check','Inspect the source evidence used in this observation.'];
+  say('stepTitle',label);say('stepIntro',rec.images.length?help:help+' The image was omitted from this report to keep its size bounded.');
+  say('stepLabel',(k+1)+' / '+current.steps.length);
+  el('stepBack').disabled=k===0;el('stepAhead').disabled=k===current.steps.length-1;
+  el('images').replaceChildren();
+  for(const url of rec.images){
+    const img=new Image();img.alt=label;img.src=url;el('images').append(img);
+  }
+  let raw=rec.response;
+  try{raw=JSON.stringify(JSON.parse(raw),null,2)}catch{}
+  say('stepText',raw);el('images').scrollTop=0;el('stepText').scrollTop=0;
+}
+el('stepBack').onclick=()=>viewStep(step-1);
+el('stepAhead').onclick=()=>viewStep(step+1);
+el('stepClose').onclick=()=>el('activity').close();
+el('observations').onclick=()=>{viewStep(0);el('activity').showModal()};
+el('pages').onchange=e=>show(+e.target.value,reader);el('prev').onclick=()=>show(page-1,reader);el('next').onclick=()=>show(page+1,reader);
+el('trace').onclick=()=>{mark=true;paint()};el('source').onclick=()=>{mark=false;paint()};
+el('toggle').onclick=()=>{mark=!mark;paint()};
+let zoom=1;
+function scale(next,point){
+  const box=el('scroll'),full=el('full');
+  const [x,y]=point||[box.clientWidth/2,box.clientHeight/2];
+  const left=(box.scrollLeft+x)/zoom,top=(box.scrollTop+y)/zoom;
+  zoom=Math.min(4,Math.max(.08,next));full.style.width=Math.round(full.width*zoom)+'px';
+  full.style.height=Math.round(full.height*zoom)+'px';
+  box.scrollLeft=left*zoom-x;box.scrollTop=top*zoom-y;
+  say('zoomText',Math.round(zoom*100)+'%');
+  el('more').disabled=zoom>=4;el('less').disabled=zoom<=.08;
+}
+function fit(){
+  const box=el('scroll'),full=el('full');
+  scale(Math.min(1,(box.clientWidth-2)/full.width,(innerHeight*.74)/full.height));
+  box.scrollTop=0;box.scrollLeft=0;
+}
+el('more').onclick=()=>scale(zoom*1.5);
+el('less').onclick=()=>scale(zoom/1.5);
+el('fit').onclick=fit;
+el('full').onclick=e=>{
+  const rect=el('scroll').getBoundingClientRect();
+  if(zoom>=4)fit();else scale(zoom*1.7,[e.clientX-rect.left,e.clientY-rect.top]);
+};
+el('enlarge').onclick=()=>{
+  if(!source?.naturalWidth)return;
+  el('modal').showModal();paint();fit();
+};el('close').onclick=()=>el('modal').close();
+el('sheet').onclick=el('enlarge').onclick;el('sheet').onkeydown=e=>{if(e.key==='Enter')el('enlarge').click()};
+show(0,'');
+</script>
+</body></html>

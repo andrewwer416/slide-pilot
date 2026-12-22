@@ -1,0 +1,66 @@
+{
+  "reader": "muse",
+  "model": "muse",
+  "question": "Match the trees to their location.",
+  "file": "Workshop.pdf",
+  "deck": "Workshop.pptx",
+  "pdf": "d3d2c704b5e28c58e0ffeb9cb5f237faa41fa1b31901b3627ad8f4c6b8ce1a28",
+  "events": [
+    {
+      "images": [
+        "362b53cee849639a7d37ab1ae9e2c9ba18659f216ee58d750871081a6b8cbfac"
+      ],
+      "request": "e602fe91c9d853c1a1a607054ff6bd93659c4d6ff03327e2d48200f1fa9cb21e",
+      "stage": "inventory",
+      "finish": "stop",
+      "text": "{\"items\":[\"Spruce\",\"Oak\",\"Yew\",\"Beech\",\"Cedar\",\"Maple\",\"Aspen\",\"Larch\",\"Pine\"],\"destinations\":[\"Mesa\",\"Rockport\",\"Delta\",\"New Haven\"]}"
+    },
+    {
+      "images": [
+        "9d2ed959c76edebf2eb5ddf2fc3f95fd25037e9db9ed8a68df2736f6faf1eaff"
+      ],
+      "request": "c29d29b15534bc5f3972e84c663f49165d0bc280a278fe1a6c77e07266fe9323",
+      "stage": "transcribe",
+      "finish": "stop",
+      "text": "{\"1\":\"Fall transects\",\"2\":\"copy 5\",\"3\":\"operations\",\"4\":\"I\",\"5\":\"21 Oct\",\"6\":\"Tree samples • 03\",\"7\":\"Survey location\",\"8\":\"one visit per tree\",\"9\":\"Spruce\",\"10\":\"?\",\"11\":\"?\",\"12\":\"Mesa\",\"13\":\"?\",\"14\":\"Oak\",\"15\":\"?\"}"
+    },
+    {
+      "images": [
+        "497e3238665d35f265d667c6b498ba8c56f3f1696e7c2275541e8bedf02fa686"
+      ],
+      "request": "47e2585e58a35d7659313a4365c9afca4722e1d82473b517bb92073d6803ae3b",
+      "stage": "transcribe",
+      "finish": "stop",
+      "text": "{\"1\":\"Yew\",\"2\":\"?\",\"3\":\"?\",\"4\":\"Rockport\",\"5\":\"?\",\"6\":\"?\",\"7\":\"Beech\",\"8\":\"?\",\"9\":\"Cedar\",\"10\":\"?\",\"11\":\"Delta\",\"12\":\"Maple\",\"13\":\"?\",\"14\":\"?\",\"15\":\"Aspen\"}"
+    },
+    {
+      "images": [
+        "c208081a8d4ab70a63d0b82ff98ef247829e437eb0e436fbcfbb68da811ce812"
+      ],
+      "request": "1e3c2d25bdd01545436a54c3b6f01f8471143e6beab3ade847ff8c10b2cfc154",
+      "stage": "transcribe",
+      "finish": "stop",
+      "text": "{\"1\":\"?\",\"2\":\"Larch\",\"3\":\"?\",\"4\":\"?\",\"5\":\"?\",\"6\":\"New Haven\",\"7\":\"?\",\"8\":\"?\",\"9\":\"Pine\",\"10\":\"?\",\"11\":\"Clip from ranger draft  7/3\"}"
+    }
+  ],
+  "selection": [
+    {
+      "images": [
+        "6d7a50625180c0db7e860238b073a81350df41055ec56d81b30d5e1449f503bf"
+      ],
+      "request": "558a1bdcb26c22f5eeabc1c159f2ddf1fdfb07392b861803845cf6bfc5a35565",
+      "stage": "select",
+      "finish": "stop",
+      "text": "{\"view\":5}"
+    },
+    {
+      "images": [
+        "97ced80ff92585caae9a94db22326aef3a305b2825fbe2e306545840595ad8c7"
+      ],
+      "request": "f18c1c2241aff3750e9e95822f487f02f00a13f12034a84da3cdd0ef5ddc500d",
+      "stage": "select",
+      "finish": "stop",
+      "text": "{\"view\":0}"
+    }
+  ]
+}

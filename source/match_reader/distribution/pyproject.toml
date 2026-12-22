@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=72", "wheel>=0.44"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "slide-pilot-match"
+version = "0.2.0rc8"
+description = "A local visual reader and evidence viewer for PowerPoint diagram assignments"
+requires-python = ">=3.10"
+dependencies = [
+ "numpy>=1.26,<3",
+ "Pillow>=10.4,<13",
+ "opencv-python-headless>=4.11,<5",
+ "pypdfium2>=5.15,<6",
+ "onnxruntime>=1.23,<2"
+]
+[project.optional-dependencies]
+mcp = ["mcp>=1.30,<2"]
+[project.scripts]
+slide-match = "match_reader.__main__:main"
+slide-match-package = "match_reader.package:main"
+
+[tool.setuptools]
+py-modules = ["slide_core"]
+packages = ["match_reader","match_reader.scene","slide_lab","match_study"]
+
+[tool.setuptools.package-data]
+match_reader = ["weights/*.onnx", "weights/*.txt", "templates/*.html"]

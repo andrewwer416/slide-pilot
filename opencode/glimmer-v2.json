@@ -1,0 +1,25 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "slide_pilot": {
+        "type": "local",
+        "command": [
+          "/opt/slide-pilot/venv/bin/slide-match",
+          "--reader",
+          "glimmer",
+          "mcp",
+          "/opt/slide-pilot/examples/Workshop.pdf"
+        ],
+        "environment": {
+          "SLIDE_MATCH_PROTOCOL": "llama"
+        },
+        "codemode": false,
+        "protocol": "legacy",
+        "timeout": {
+          "execution": 900000
+        }
+      }
+    }
+  }
+}

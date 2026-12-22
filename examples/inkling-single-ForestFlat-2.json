@@ -1,0 +1,30 @@
+{
+  "model": "inkling",
+  "question": "What location are Pine trees mostly found in?",
+  "reader": "inkling",
+  "page": 2,
+  "slide": 2,
+  "file": "ForestFlat.pdf",
+  "deck": "ForestFlat.pptx",
+  "pdf": "9a5510fd55682945a6969f2f7bf12cdccc593cd4598701397885583872aa7532",
+  "events": [
+    {
+      "images": [
+        "127c9480023ae4a0e5acae14102b54f20188131d082a9d9058f0ee52e1739c3c"
+      ],
+      "request": "9ecfc807ade0faf5848558b51296e20284deba0d6bd203757889928fb31dad70",
+      "stage": "inventory",
+      "finish": "stop",
+      "text": "{\"items\":[\"Maine\",\"Texas\",\"Nevada\"],\"destinations\":[\"Oak\",\"Maple\",\"Cedar\",\"Pine\",\"Ash\",\"Birch\",\"Fir\"]}"
+    },
+    {
+      "images": [
+        "9f4b464f3480d36884d1724e711a465d97e1991fce0df950f91699fd2534ce0e"
+      ],
+      "request": "d7efa91bc1e67c8a7681ad852ef5497687d5f4d3a1c696af824097e4a60f32a1",
+      "stage": "transcribe",
+      "finish": "stop",
+      "text": "{\"1\":\"Forest survey\",\"2\":\"FIELD NOTES\",\"3\":\"REGIONAL RECORDS\",\"4\":\"LOCATIONS\",\"5\":\"TREES\",\"6\":\"Oak\",\"7\":\"Maine\",\"8\":\"Maple\",\"9\":\"Cedar\",\"10\":\"Texas\",\"11\":\"Pine\",\"12\":\"Ash\",\"13\":\"Birch\",\"14\":\"Nevada\",\"15\":\"Fir\"}"
+    }
+  ]
+}
