@@ -1,6 +1,6 @@
 # Rebuilding and testing the panel edition
 
-This directory is for maintainers. For an existing folder library, [import the finished Function](../README.md).
+For an existing folder library, [upgrade in place or run the small builder in your RC8 checkout](../README.md). Both build commands below produce the Python and JSON versions of the same Function. The published build archive contains build.py as __main__.py alongside base43.py, hooks.txt and support.txt.
 
 The base file is the code-only folder Pipe generated with the default library ID by [Slide Pilot 4.3](https://github.com/andrewwer416/slide-pilot/tree/941888c3cb72d200e49c23fb6319d3251f7dd1de). It contains no snapshot, addresses or credentials. Build from the reviewed [RC8 source](https://github.com/andrewwer416/slide-pilot/tree/08f0cd4ae48f34a82c04b38963967420648d89f2).
 

@@ -12,12 +12,19 @@ import base64
 import hashlib
 import importlib.util
 import json
+import os
 import re
+import sys
+import tempfile
 import textwrap
+import zipfile
 import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if __name__ == "__main__" and not Path(__file__).is_file():
+    # Python can run the four maintenance source files as a zip application.
+    HERE = zipfile.Path(sys.argv[0])
 BASE = "slide_pilot_vision"
 ARTIFACT = "slide_pilot_vision_match"
 READER = "match_reader."
@@ -314,9 +321,20 @@ def bind(code):
     return code
 
 
+def write_output(dest, data):
+    # Keep the last working output intact if a build runs out of space.
+    if dest.is_symlink():
+        raise ValueError(f"Refusing to replace a symbolic link at {dest}")
+    with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+        prepared = Path(temp) / dest.name
+        prepared.write_bytes(data)
+        os.replace(prepared, dest)
+    print(dest, len(data), sha(data))
+
+
 def build(base, root, out, compact=False):
     raw = base.read_text(encoding="utf8")
-    if base.suffix == ".json":
+    if Path(base.name).suffix == ".json":
         [item] = json.loads(raw)
         if item.get("type") != "pipe" or item.get("id") != BASE:
             raise ValueError("Expected one code-only chat Pipe")
@@ -342,18 +360,36 @@ def build(base, root, out, compact=False):
     dest = out / (name + ".json")
     dest.parent.mkdir(parents=True, exist_ok=True)
     data = (json.dumps([obj], ensure_ascii=False) + "\n").encode()
-    dest.write_bytes(data)
-    print(dest.name, len(data), sha(data))
+    write_output(dest, data)
+    write_output(dest.with_suffix(".py"), source.encode("utf8"))
     return dest
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("base", type=Path, help="Original code-only folder .py or .json")
     cli.add_argument(
-        "root", type=Path, help="Directory containing RC8 match_reader sources"
+        "base", type=Path, nargs="?", help="Original code-only folder .py or .json"
     )
-    cli.add_argument("out", type=Path)
+    cli.add_argument(
+        "root",
+        type=Path,
+        nargs="?",
+        help="Directory containing RC8 match_reader sources",
+    )
+    cli.add_argument("out", type=Path, nargs="?", default=Path("rebuilt"))
     cli.add_argument("--compact", action="store_true")
     args = cli.parse_args()
-    build(args.base, args.root, args.out, args.compact)
+    if sys.version_info < (3, 10):  # noqa: UP036 - standalone zip used outside the project environment
+        cli.error(
+            "Use Python 3.10 or newer. The published files were built with Python 3.10."
+        )
+    if args.base and not args.root:
+        cli.error(
+            "Supply both base and root, or omit both for the standard folder Pipe."
+        )
+    root = args.root or Path("source/match_reader")
+    if not (root / "distribution/models.json").is_file():
+        cli.error(
+            "Run this in the RC8 checkout containing source/match_reader, such as ~/slide-pilot-match-rc8."
+        )
+    build(args.base or HERE / "base43.py", root, args.out, args.compact)

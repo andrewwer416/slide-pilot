@@ -12,6 +12,20 @@ Use your existing Slide Pilot **folder library**, Docker image and registered vi
 
 Keep using the edited Pipe. If you need to roll back, restore your saved Python and check the original Valves. If you customized the Python inside the old Pipe, replacing its code replaces those edits as well.
 
+## Rebuild the Python upgrade from your RC8 checkout
+
+The [published Python file](https://raw.githubusercontent.com/andrewwer416/slide-pilot/webui-match/slide_pilot_vision_match.py) is ready to paste. If you prefer to build it yourself, run these commands from the machine with your existing RC8 checkout. No WebUI shell, container rebuild, package installation or deck export is needed.
+
+```sh
+cd ~/slide-pilot-match-rc8
+curl -fLO https://raw.githubusercontent.com/andrewwer416/slide-pilot/webui-match/build-webui.zip
+python3 -I build-webui.zip
+```
+
+Python runs the ZIP directly. Use Python 3.10 or later. This directory must contain `source/match_reader`. The builder reads the local RC8 source and weights and writes the two generated files into `rebuilt/`. Repeating the build replaces those outputs. Use **`rebuilt/slide_pilot_vision_match.py`** for an existing Pipe. Paste the complete file into the code editor as described above.
+
+The [small build archive](https://raw.githubusercontent.com/andrewwer416/slide-pilot/webui-match/build-webui.zip) contains four inspectable source files from [maintenance](maintenance/). For an offline build, download it elsewhere and transfer it to the RC8 directory. The build itself needs no network. The release was made with Python 3.10. Other Python or compression library versions may produce different file hashes.
+
 ## Optional separate test Pipe
 
 [Download the JSON](https://raw.githubusercontent.com/andrewwer416/slide-pilot/webui-match/slide_pilot_vision_match.json) only if you want to switch between the old and new versions during testing. Save it as `slide_pilot_vision_match.json`.
