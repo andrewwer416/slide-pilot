@@ -91,8 +91,8 @@ article ol{padding-left:22px}
 <h2>1. Get the package alongside your checkout</h2>
 <p>Run this from the <strong>parent</strong> of your current Slide Pilot directory. If you already extracted the ZIP, open the extracted folder and skip the clone.</p>
 <pre><code>git clone --depth 1 --single-branch --branch match-v0.2.0rc8 \
-  https://github.com/andrewwer416/slide-pilot.git slide-pilot-match-rc7
-cd slide-pilot-match-rc7
+  https://github.com/andrewwer416/slide-pilot.git slide-pilot-match-rc8
+cd slide-pilot-match-rc8
 python3 checks/check_files.py .</code></pre>
 <p>Keep your current checkout on its existing branch. The versioned branch contains the standalone deliverable. It does not change main. Your local <code>Dockerfile</code>, <code>docker/system.sh</code>, <code>pilot.sh</code>, environment file and library stay put. There is no stash, rebuild or reindex step for an existing PDF-backed Pipe.</p>
 <p>You can stop here to inspect the examples. Open <strong>Start here.html</strong> in a browser from the extracted folder.</p>
@@ -102,8 +102,8 @@ python3 checks/check_files.py .</code></pre>
 . .venv-match/bin/activate</code></pre>
 <p>The script checks the manifest, creates <code>.venv-match</code>, installs the wheel and MCP, then verifies both profiles through the CLI and a local MCP client. Four success messages confirm that the reader reproduced the stored observations. The check uses a temporary loopback listener. It never calls a live vision model. The old environment remains available. The script refuses to replace an existing path.</p>
 <p>To use a different interpreter or place the environment outside your checkout, use this form <strong>instead</strong> of the preceding two commands.</p>
-<pre><code>PYTHON=python3.10 SLIDE_MATCH_VENV=&quot;$HOME/.venvs/slide-match-rc7&quot; sh upgrade.sh
-. &quot;$HOME/.venvs/slide-match-rc7/bin/activate&quot;</code></pre>
+<pre><code>PYTHON=python3.10 SLIDE_MATCH_VENV=&quot;$HOME/.venvs/slide-match-rc8&quot; sh upgrade.sh
+. &quot;$HOME/.venvs/slide-match-rc8/bin/activate&quot;</code></pre>
 <p>The install uses your configured Python package index. For a disconnected server, supply the dependencies for your OS and Python version through a local wheel mirror with <code>PIP_NO_INDEX=1</code> and <code>PIP_FIND_LINKS</code>. A different renderer or PNG encoder can break recorded playback. A failed check stops the installer. To rerun the checks once dependencies are in place, activate the environment and run <code>python -I checks/system_check.py examples --mode both</code>.</p>
 <h2>3. Choose the integration</h2>
 <h3>Existing Open WebUI users</h3>
@@ -114,9 +114,9 @@ python3 checks/check_files.py .</code></pre>
 python -m pip check
 python -c &#x27;from match_reader.webui import respond, eligible&#x27;</code></pre>
 <p>Back in the activated standalone environment, generate the companion. Choose <strong>one</strong> command per original Pipe. Replace the example input path.</p>
-<pre><code>slide-match-package /path/to/original-chat.json chat-inkling-rc7.json --reader inkling
+<pre><code>slide-match-package /path/to/original-chat.json chat-inkling-rc8.json --reader inkling
 # Or use Glimmer for that Pipe
-slide-match-package /path/to/original-chat.json chat-glimmer-rc7.json --reader glimmer</code></pre>
+slide-match-package /path/to/original-chat.json chat-glimmer-rc8.json --reader glimmer</code></pre>
 <p>The generator accepts a single supported Pipe export, creates a new ID ending in <code>_match</code>, defaults to inactive and non-global, and refuses to overwrite a file. Two variants of the same input have the same ID. Use separate source IDs or separate test instances to operate both variants. Keep generated Functions private. They can contain the actual document library.</p>
 <ul><li>Set <code>ALLOWED_USERS</code> to the intended user&#x27;s ID and choose the exact registered model in <code>VISION_MODEL</code> or <code>HIGH_VISION_MODEL</code>. Restrict access before activating the Function. The two separate JSONs in <code>chat/</code> contain demonstration PDFs and distinct IDs. They can be imported for an example-only trial after reviewing the code.</li><li>Use <strong>High</strong> effort with <code>EVIDENCE_MODE=Auto</code>, <code>HIGH_FULL_PAGE_FIRST</code> enabled and <code>RENDER_URL</code> empty. The companion uses an indexed local PDF and WebUI&#x27;s model gateway. The reader checks the relevant page, crops labels, measures routes and can recheck uncertain contacts. The usual application handles unrelated searches and comparisons.</li><li>The default protocol is <code>llama</code>. If your gateway uses vLLM with structured outputs, append <code>--protocol vllm</code> when generating the companion. Confirm the gateway preserves the model-specific parameters. The bundled recorded checks do not exercise your gateway or an NVFP4 server.</li></ul>
 <h3>Standalone or remote inference</h3>

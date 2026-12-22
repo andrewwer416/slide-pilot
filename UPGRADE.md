@@ -8,8 +8,8 @@ Run this from the **parent** of your current Slide Pilot directory. If you alrea
 
 ```sh
 git clone --depth 1 --single-branch --branch match-v0.2.0rc8 \
-  https://github.com/andrewwer416/slide-pilot.git slide-pilot-match-rc7
-cd slide-pilot-match-rc7
+  https://github.com/andrewwer416/slide-pilot.git slide-pilot-match-rc8
+cd slide-pilot-match-rc8
 python3 checks/check_files.py .
 ```
 
@@ -31,8 +31,8 @@ The script checks the manifest, creates `.venv-match`, installs the wheel and MC
 To use a different interpreter or place the environment outside your checkout, use this form **instead** of the preceding two commands.
 
 ```sh
-PYTHON=python3.10 SLIDE_MATCH_VENV="$HOME/.venvs/slide-match-rc7" sh upgrade.sh
-. "$HOME/.venvs/slide-match-rc7/bin/activate"
+PYTHON=python3.10 SLIDE_MATCH_VENV="$HOME/.venvs/slide-match-rc8" sh upgrade.sh
+. "$HOME/.venvs/slide-match-rc8/bin/activate"
 ```
 
 The install uses your configured Python package index. For a disconnected server, supply the dependencies for your OS and Python version through a local wheel mirror with `PIP_NO_INDEX=1` and `PIP_FIND_LINKS`. A different renderer or PNG encoder can break recorded playback. A failed check stops the installer. To rerun the checks once dependencies are in place, activate the environment and run `python -I checks/system_check.py examples --mode both`.
@@ -57,9 +57,9 @@ python -c 'from match_reader.webui import respond, eligible'
 Back in the activated standalone environment, generate the companion. Choose **one** command per original Pipe. Replace the example input path.
 
 ```sh
-slide-match-package /path/to/original-chat.json chat-inkling-rc7.json --reader inkling
+slide-match-package /path/to/original-chat.json chat-inkling-rc8.json --reader inkling
 # Or use Glimmer for that Pipe
-slide-match-package /path/to/original-chat.json chat-glimmer-rc7.json --reader glimmer
+slide-match-package /path/to/original-chat.json chat-glimmer-rc8.json --reader glimmer
 ```
 
 The generator accepts a single supported Pipe export, creates a new ID ending in `_match`, defaults to inactive and non-global, and refuses to overwrite a file. Two variants of the same input have the same ID. Use separate source IDs or separate test instances to operate both variants. Keep generated Functions private. They can contain the actual document library.
