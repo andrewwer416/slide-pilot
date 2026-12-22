@@ -64,15 +64,12 @@ _SP_MODELS = _SPResource()
 class _SPPage:
     """Only the PDF selected and digest-checked by the authenticated reader."""
 
-    def __init__(self, label, source, number):
+    def __init__(self, label, source, number, digest):
         self.label = label
         self.source = source
         self.number = number
         self.text = ""
-
-    @property
-    def digest(self):
-        return hashlib.sha256(self.source).hexdigest()
+        self.digest = digest
 
     def render(self, width=2400, rect=None):
         return render_pdf(self.source, self.number, width, rect)
@@ -218,6 +215,7 @@ async def _sp_check_reader(owner, request, identity, *, live):
         notes.append(issue)
     else:
         notes.append("Local PDF rendering and all seven CPU model files passed.")
+        notes.append("The reader selects one slide before diagram analysis.")
     if not live or not ready:
         notes.append(
             "No inference request was sent. Send Check reader live to test the gateway with a generated image."
@@ -302,7 +300,11 @@ async def _sp_read(
         scoped, method = binding.shortlist(
             allowed, candidates, pinned=pinned, document_tools=reader.DOCUMENT_TOOLS
         )
-        timer.stage = "Checking diagram subjects and lines"
+        timer.stage = "Selecting a slide for diagram analysis"
+
+        def on_selected(slide):
+            timer.stage = f"Checking diagram subjects and lines on slide {slide}"
+
         output, effort = await binding.respond(
             lambda row: selected_pdf(snapshot, row),
             scoped,
@@ -312,6 +314,8 @@ async def _sp_read(
             asyncio.get_running_loop().time() + reader.HIGH_TIMEOUT_SECONDS,
             profile=profile,
             page_type=_SPPage,
+            render_preview=render_pdf,
+            on_selected=on_selected,
             reading=_SP_READING,
             pinned=pinned,
         )

@@ -4717,6 +4717,18 @@ class Pipe:
         level = selected_effort(identity, command)
         comparison = isinstance(deck, tuple)
         reader = self.valves
+        measured = (
+            MATCH is not None
+            and level == "high"
+            and command not in ("keywords", "search")
+            and reader.EVIDENCE_MODE == "Auto"
+            and not reader.RENDER_URL.strip()
+            and reader.HIGH_FULL_PAGE_FIRST
+            and not comparison
+            and (not pins or len(pins) == 1)
+            and bool(snapshot.get("sources"))
+            and MATCH.eligible(question)
+        )
         guarded = False
         if command != "search" and (
             reader.EVIDENCE_MODE == "Strict"
@@ -4731,23 +4743,15 @@ class Pipe:
                 allowed = [r for r in rows if r["deck"] in names]
             else:
                 allowed = rows
-            relation = await asyncio.to_thread(guard_relationship, question, allowed)
+            # A Match read selects its page before any diagram work. The
+            # legacy relationship guard is only used on the other paths.
+            relation = not measured and await asyncio.to_thread(
+                guard_relationship, question, allowed
+            )
             guarded = reader.EVIDENCE_MODE == "Strict" and relation
         else:
             relation = False
-        measured = (
-            MATCH is not None
-            and level == "high"
-            and command not in ("keywords", "search")
-            and reader.EVIDENCE_MODE == "Auto"
-            and not reader.RENDER_URL.strip()
-            and reader.HIGH_FULL_PAGE_FIRST
-            and not comparison
-            and (not pins or len(pins) == 1)
-            and bool(snapshot.get("sources"))
-            and MATCH.eligible(question)
-        )
-        if relation and not measured:
+        if relation:
             try:
                 direct = await asyncio.to_thread(
                     attachment_answer,

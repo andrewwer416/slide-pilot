@@ -4,11 +4,13 @@ import __future__
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import sys
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -296,6 +298,7 @@ class FolderUpgradeTests(unittest.IsolatedAsyncioTestCase):
             get_user.assert_not_awaited()
             result = await ask("Check reader")
             self.assertIn("51 slides", result)
+            self.assertIn("selects one slide before diagram analysis", result)
             self.assertIn("Glimmer profile", result)
             self.assertIn("No inference", result)
             generate.assert_not_awaited()
@@ -320,6 +323,94 @@ class FolderUpgradeTests(unittest.IsolatedAsyncioTestCase):
             reader.valves.HIGH_VISION_MODEL = "unknown"
             self.assertIn("not found", await ask("Check reader live"))
             self.assertEqual(generate.await_count, 2)
+
+    @unittest.skipUnless(find_spec("cv2"), "requires the visual indexing dependencies")
+    async def test_packaged_reader_selects_before_any_diagram_work(self):
+        """The installed Pipe must honor search scope, even with inaccessible decoys."""
+        m = self.module
+        model = "Muse-Glimmer-1.5"
+        account = dict(id="approved", role="admin")
+        request = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(MODELS={model: {"id": model}}))
+        )
+        generate = AsyncMock(side_effect=[reply('{"view":0}'), reply('{"view":1}')])
+        modules = {
+            "open_webui.models.users": SimpleNamespace(
+                Users=SimpleNamespace(get_user_by_id=AsyncMock(return_value=account))
+            ),
+            "open_webui.utils.chat": SimpleNamespace(generate_chat_completion=generate),
+        }
+        analysis = m._sp_load("process")
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.dict(sys.modules, modules),
+            patch.object(m, "_sp_support", return_value=[]),
+            patch.object(m, "guard_relationship", side_effect=AssertionError),
+            patch.object(analysis, "process") as analyze,
+            patch.object(m, "render_pdf", wraps=m.render_pdf) as render,
+        ):
+            folder = Path(root).resolve()
+            buffer = io.BytesIO()
+            with Image.new("RGB", (160, 90), "blue") as picture:
+                picture.save(buffer, format="PDF")
+            data = buffer.getvalue()
+            hit = hashlib.sha256(data).hexdigest()
+            (folder / (hit + ".pdf")).write_bytes(data)
+            decoy = "0" * 64
+            rows = [
+                dict(
+                    source=decoy,
+                    revision=decoy,
+                    deck="Other.pdf",
+                    slide=1,
+                    page=1,
+                    text="Invoices",
+                ),
+                dict(
+                    source=hit,
+                    revision=hit,
+                    deck="Forest.pptx",
+                    slide=7,
+                    page=1,
+                    text="Pine trees and locations",
+                ),
+            ]
+            index = dict(
+                format="pdf-folder-v1",
+                id="ops_9",
+                slides=rows,
+                sources={hit: len(data), decoy: 400 * 1024 * 1024},
+                style=None,
+                dimensions=0,
+                vectors={},
+            )
+            (folder / "library.json").write_text(json.dumps(index))
+            reader = m.Pipe()
+            reader.valves = reader.Valves(
+                ALLOWED_USERS="approved",
+                LIBRARY_DIR=str(folder),
+                VISION_MODEL=model,
+                MATCH_PROTOCOL="vllm",
+            )
+            question = "High: Match the trees to their locations"
+            body = dict(model="ops_9", messages=[dict(role="user", content=question)])
+            refused = await reader.pipe(body, account, request)
+            self.assertIn("could not find a slide", refused)
+            analyze.assert_not_called()
+            self.assertEqual(generate.await_count, 1)
+            analyze.return_value = dict(
+                state="no_links", source="Forest.pptx", page=1, rows=[]
+            )
+            answer = await reader.pipe(body, account, request)
+            self.assertIn("**Forest.pptx** · 7", answer)
+            self.assertIn("1 candidate slide · 1 slide analyzed", answer)
+            self.assertEqual(generate.await_count, 2)
+            analyze.assert_called_once()
+            page = analyze.call_args.args[0]
+            self.assertEqual((page.digest, page.number), (hit, 1))
+            self.assertTrue(page.source.closed)
+            self.assertEqual(render.call_count, 2)
+            self.assertTrue(all(call.args[2] <= 736 for call in render.call_args_list))
 
     def test_inventory_is_pinned_and_split_builds_stay_independent(self):
         with tempfile.TemporaryDirectory() as directory:

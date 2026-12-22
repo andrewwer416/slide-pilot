@@ -4,7 +4,6 @@ import time
 
 import cv2
 import numpy as np
-from PIL import Image
 
 from . import (
     anchors,
@@ -35,12 +34,6 @@ from . import (
 
 def render(page, edge):
     with page.render(edge) as im:
-        if not page.source.startswith(b"%PDF-") and max(im.size) < edge:
-            scale = edge / max(im.size)
-            im = im.resize(
-                (max(1, round(im.width * scale)), max(1, round(im.height * scale))),
-                Image.Resampling.LANCZOS,
-            )
         return im.convert("RGB")
 
 
@@ -212,7 +205,7 @@ def process(page, question, session):
 
     if request == "ordinary":
         return complete(state="ordinary", pairs=[])
-    pdf = page.source if page.source.startswith(b"%PDF-") else None
+    pdf = page.source
     image = render(page, 1680)
     rgb = np.asarray(image)
     base["size"] = list(image.size)

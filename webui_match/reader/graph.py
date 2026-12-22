@@ -160,7 +160,7 @@ def decide(names, resources, profiles):
 
 
 def inspect(session, page, rgb, layers, photos, question):
-    pdf = page.source if page.source.startswith(b"%PDF-") else None
+    pdf = page.source
     regions = labels.discover(rgb, layers, pdf, page.number)
     kind, subjects, regions = survey.collect(
         session, process.render(page, 1640), question, rgb, regions

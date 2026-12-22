@@ -6,20 +6,12 @@ No document endpoint or user-provided notebook is required.
 """
 
 import asyncio
-import hashlib
 import threading
 from concurrent.futures import TimeoutError as FutureTimeout
-from pathlib import Path
 
 from .backend import Session
 from .gateway import ReaderError
-from .process import process
-from .report import answer
-from .scope import request as question_type
-
-
-def eligible(question):
-    return question_type(question) in ("assignments", "photos", "lookup", "network")
+from .sources import Sources
 
 
 class _Client:
@@ -51,43 +43,13 @@ def shortlist(allowed, candidates, *, pinned, document_tools):
         if len(candidates) != 1:
             raise ReaderError("Select one slide.")
         return list(candidates), "Pinned slide"
-    if document_tools == "Off":
+    # Search and reranking ran on the index. Keep those results instead of
+    # expanding a useful shortlist back to every PDF in a small library.
+    if document_tools == "Off" or any(row.get("scores") for row in candidates):
         return list(candidates), "Ranked slides"
     if len(allowed) <= 36:
         return list(allowed), "Visible slides in scope"
     return list(candidates), "Ranked slides in a larger library"
-
-
-def _pages(rows, source, page_type):
-    data = {}
-    budget = 256 * 1024 * 1024
-    for row in rows:
-        key = row["source"]
-        if key not in data:
-            raw = source(row)
-            if isinstance(raw, Path):
-                size = raw.stat().st_size
-                if size > budget:
-                    raise ReaderError(
-                        "The selected PDFs exceed 256 MiB. Specify one deck and slide, or split a large PDF."
-                    )
-                with raw.open("rb") as pdf:
-                    raw = pdf.read(size + 1)
-            if (
-                not isinstance(raw, bytes)
-                or len(raw) > budget
-                or not raw.startswith(b"%PDF-")
-            ):
-                raise ReaderError(
-                    "The selected file is not a complete PDF. Republish the library."
-                )
-            if hashlib.sha256(raw).hexdigest() != key:
-                raise ReaderError(
-                    "The PDF digest does not match the library index. Republish the library."
-                )
-            budget -= len(raw)
-            data[key] = raw
-        yield page_type(row["deck"], data[key], row["page"])
 
 
 async def respond(
@@ -100,11 +62,13 @@ async def respond(
     *,
     profile,
     page_type,
+    render_preview,
+    on_selected,
     reading,
     pinned=False,
 ):
     """Choose one page within scope, read its diagram and return a fixed table."""
-    from .locator import SelectionError, select, views
+    from .locator import SelectionError, select
 
     loop = asyncio.get_running_loop()
     stopped = threading.Event()
@@ -112,31 +76,44 @@ async def respond(
     def client():
         return Session(profile, model, _Client(loop, deadline, generate, stopped))
 
+    def check_running():
+        if stopped.is_set() or loop.time() >= deadline:
+            raise TimeoutError("Canceled")
+
     def calculate():
         with reading:
-            if stopped.is_set() or loop.time() >= deadline:
-                raise TimeoutError("Canceled")
+            check_running()
             if not rows:
                 raise SelectionError(
                     "No candidate slides in the requested scope. Include the filename and slide number."
                 )
-            pages = list(_pages(rows, source, page_type))
+            sources = Sources(source, check_running)
+
+            def preview(row, edge):
+                with sources.open(row) as stream:
+                    return render_preview(stream, row["page"], edge)
+
             selector = client()
             if pinned:
-                if len(pages) != 1:
+                if len(rows) != 1:
                     raise ReaderError("Select one slide.")
-                i = 0
-            elif len(pages) == 1:
-                i = views(selector, pages, question)
-                if i is None:
-                    raise SelectionError(
-                        "I could not confirm the topic of this slide. Specify a slide number to inspect it directly."
-                    )
+                selected = 0
             else:
-                i = select(selector, pages, question, [r["slide"] for r in rows])
+                selected = select(selector, rows, question, preview)
+            row = rows[selected]
+            check_running()
+            on_selected(row["slide"])
+
+            # Only the chosen row crosses into diagram analysis. Preserve both
+            # the visible slide number and its (possibly different) PDF page.
+            from .process import process
+            from .report import answer
+
             session = client()
-            result = process(pages[i], question, session)
-            result.update(slide=rows[i]["slide"])
+            with sources.open(row) as stream:
+                page = page_type(row["deck"], stream, row["page"], row["source"])
+                result = process(page, question, session)
+            result.update(slide=row["slide"])
             count = len(selector.calls) + len(session.calls)
             links = sum(r["b"] is not None for r in result.get("rows", []))
             text = answer(result)
@@ -152,7 +129,8 @@ async def respond(
 
             return text, " · ".join(
                 [
-                    units(len(pages), "slide"),
+                    units(len(rows), "candidate slide"),
+                    "1 slide analyzed",
                     units(count, "visual observation"),
                     units(links, "measured pair"),
                 ]

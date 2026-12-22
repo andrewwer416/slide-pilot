@@ -6,7 +6,9 @@ Follow the [in-place upgrade](../README.md#upgrade-an-existing-folder-pipe). The
 
 High effort with Auto evidence routes diagram assignments, photo matching, individual connections and direct-link questions through the reader. It checks the permitted slide scope, measures paths locally, asks the registered model to read selected views and crops, and formats the measured results directly. A failed read never triggers a free-form guess. Low, Medium, Standard, Strict, explicit searches, ordinary questions, multi-slide comparisons and the separate Data Function workflow retain their previous routes.
 
-A pinned question reads the named slide. Without a pin, the reader can compare contact sheets for up to 36 slides in scope. Larger libraries use the retrieval shortlist. Document tools set to Off also use the shortlist. Choose a deck and slide number to bypass shortlisting when nearby slides look alike or the label is missing from search. The selected source PDFs must fit within a combined 256 MiB. A library can be much larger. A measured path can still be wrong, especially at an occlusion or junction.
+The reader chooses one slide before it inspects paths or matches subjects. A filename and slide number go directly to that slide. Otherwise the reader uses the ranked search results and compares small previews in groups of up to six. When search has no scores, a scope of up to 36 slides can use visual selection alone. Setting document tools to Off keeps the search shortlist. If the model finds no match or the previews look like competing revisions, the reader asks for a slide number.
+
+The folder reader opens one PDF at a time. It verifies each needed file in 1 MiB chunks once per unchanged revision within the question. PDFium can revisit the selected page directly on disk for crops, labels and vector paths. File size can affect verification time. There is no combined PDF size limit. The effort summary reports how many candidate slides were considered and how many were analyzed. A measured path can still be wrong, especially at an occlusion or junction.
 
 ## Checks and troubleshooting
 
@@ -23,4 +25,4 @@ The reader is based on [the published RC8 source](https://github.com/andrewwer41
 
 `build.py` follows static imports from the reader entry points and rewrites internal imports as calls to lazy module factories. `runtime.txt` provides the host bindings in the exported Pipe. The model inventory is checked before publishing a new index. A code-only build leaves an existing library untouched. The shipping command mounts this directory read-only into the installed packaging image.
 
-Run `python -m unittest discover -s tests -p 'test_folder_match.py'` in a checkout with the project dependencies. The tests use a simulated gateway and a generated index. The [published examples](https://github.com/andrewwer416/slide-pilot/tree/08f0cd4ae48f34a82c04b38963967420648d89f2/examples) are independent of the installation.
+Run `python -m unittest discover -s tests -p 'test_*match*.py'` in a checkout with the project dependencies. The tests use a simulated gateway, a generated index and temporary PDFs with sparse streams to exercise oversized sources. The [published examples](https://github.com/andrewwer416/slide-pilot/tree/08f0cd4ae48f34a82c04b38963967420648d89f2/examples) are independent of the installation.
