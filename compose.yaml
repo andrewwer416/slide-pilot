@@ -30,3 +30,4 @@ services:
       - ./raster_trace.py:/pilot/raster_trace.py:ro,z
       - ./slide_core.py:/pilot/slide_core.py:ro,z
       - ./package_model.py:/pilot/package_model.py:ro,z
+      - ./webui_match:/pilot/webui_match:ro,z

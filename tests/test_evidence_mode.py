@@ -99,7 +99,9 @@ class EvidenceModeTests(unittest.TestCase):
             (True, exported_pipe(folder_id="slides")),
         ):
             schema = api.Valves.model_json_schema()["properties"]
-            self.assertLessEqual(len(schema), 15)
+            self.assertLessEqual(len(schema), 16 if folder else 15)
+            self.assertEqual("MATCH_PROTOCOL" in schema, folder)
+            self.assertEqual("MATCH_READER" in schema, folder)
             self.assertEqual("LIBRARY_DIR" in schema, folder)
             self.assertNotIn("RERANK_IMAGES", schema)
             self.assertIn("RENDER_URL", schema)

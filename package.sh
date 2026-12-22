@@ -20,11 +20,18 @@ if [ "$#" = 1 ] && [ "$1" = "--check-embed" ]; then
     set -- "$image" -c 'import models,sys; sys.exit(0 if models.check_embed() else 1)'
 else
     mkdir -p decks data/packages
+    folder=0
     for arg in "$@"; do
         if [ "$arg" = "--hybrid" ]; then mode=hybrid; fi
+        if [ "$arg" = "--folder" ]; then folder=1; fi
     done
     set -- -v "$PWD/decks:/pilot/decks:ro,z" -v "$PWD/examples:/pilot/examples:ro,z" \
         -v "$PWD/data/packages:/pilot/data/packages:z" "$image" package_model.py "$@"
+    if [ "$folder" = 1 ]; then
+        # Supply the reader to existing packaging images, even while offline.
+        [ -f webui_match/build.py ] || { echo "Missing webui_match/. Update the Slide Pilot checkout." >&2; exit 1; }
+        set -- -v "$PWD/webui_match:/pilot/webui_match:ro,z" "$@"
+    fi
 fi
 if [ "$mode" != offline ]; then
     [ -f .env ] || { echo "Configure the embedding gateway in .env first." >&2; exit 1; }

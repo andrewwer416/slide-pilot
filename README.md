@@ -1,10 +1,12 @@
-# Slide Pilot 4.3.0rc3 for Open WebUI
+# Slide Pilot for Open WebUI
 
-**[Start with Auto](AUTOMATIC.md)**. The importer recovers small captions and paths on eligible slides. The High reader starts with automatic evidence checks and model-selected zoom. No extra tool installation is required. Rebuild the packaging image and reimport your originals to get the new index. [See the measured gains and remaining errors](AUTOMATIC_RESULTS.md).
+**Folder libraries now include Match RC8 with Slide Pilot 4.3.0rc3.** [Update your existing Pipe](#upgrade-an-existing-folder-pipe) from this checkout using the same package ID.
+
+**[Start with Auto](AUTOMATIC.md)**. The importer recovers small captions and paths on eligible slides. The High reader starts with automatic evidence checks and model-selected zoom. No extra tool installation is required. Reimport the originals when you want to refresh the index. [See the measured gains and remaining errors](AUTOMATIC_RESULTS.md).
 
 Slide Pilot exposes one chat model. High starts each single-slide read with a high-resolution image of the entire page. Low and Medium can answer a text lookup without rendering an image. Search still uses Nemotron text and image embeddings when enabled.
 
-Choose **[folder mode](#large-libraries-on-the-webui-host)** when WebUI can read a private folder and has local PDFium. Only the small chat Pipe goes through the browser. For smaller libraries, the [two-Function workflow](#two-function-installation) keeps the library in a disabled Data Function.
+Choose **[folder mode](#large-libraries-on-the-webui-host)** when WebUI can read a private folder and has local PDFium. The browser receives just the chat Pipe, including the local diagram reader and its CPU model files (about 28 MiB). For smaller libraries, the [two-Function workflow](#two-function-installation) keeps the library in a disabled Data Function.
 
 Both modes export PowerPoints to PDF during packaging and retain input PDFs as provided. Each visible slide maps to its original slide number and a PDF page. The PDF preserves the drawing used to generate new pixels. Embeddings alone cannot reconstruct a slide. OCR and image embeddings use temporary pixels. No per-slide rasters are retained in new packages.
 
@@ -20,7 +22,23 @@ For a difficult diagram the same High reader can [locate subjects and captions](
 
 For debugging only, `Links: Saffron | Juniper` finds named paths in the packaged index. `Trace: routing.pptx slide 2` reports path coordinates on one selected page. Both bypass the language model. Additional paths recovered during a visual read stay local to that read.
 
-**Upgrading an existing installation** — Save a private rollback copy of the current code, library and settings. Build the new image and package the original decks with the same ID, storage mode and embedding settings. Preserve the access list. Replace the Pipe and publish the matching folder or disabled Data Function. A code-only update works on earlier PDF libraries but cannot recover information at import. Run `Check library` and review the saved diagram mode after upgrading.
+## Upgrade an existing folder Pipe
+
+Both the normal `--folder` build and `--code-only --folder` now include [Slide Pilot Match RC8](webui_match/README.md). For a working folder library, use the current checkout on `main` and the same package ID you used to build the library. Keep a private backup of your Function code and Valve values.
+
+```sh
+cd ~/slide-pilot
+git pull --ff-only origin main
+sh package.sh --code-only --folder --id slide_pilot_vision --name "Slide Pilot Vision"
+```
+
+1. In **Admin Panel → Functions**, edit your **existing chat Pipe**. Paste the entire contents of `data/packages/slide_pilot_vision.py`, keep the ID and name, and save. If you use a different ID, use it in the command and filename. The packager binds the reader to that ID.
+2. Keep `LIBRARY_DIR`, `ALLOWED_USERS`, and the existing model IDs. Use **High** effort and **Auto** diagram evidence. For vLLM use **`MATCH_PROTOCOL=vllm`** or the new **`auto`** default. If a previous installation saved `llama`, change it to `vllm` for a vLLM server. The two servers accept different request fields. Glimmer and Inkling are recognized from the model ID. Use `MATCH_READER` only to correct a custom alias.
+3. In a new chat as an allowed administrator, send **`Check reader`** for a local check, then **`Check reader live`** for a real vision request using a generated color swatch. The live test uses the same registered model and authentication as a diagram question. It sends no slide, library text or chat history. Try a named slide first, for example `High: In Forest.pptx slide 2, match the trees to their locations`, using a file in your library.
+
+The code-only build runs offline. It leaves PDFs, indexes and embeddings unchanged. You can skip `webui_library.py` for this update. No additional clone, separate Function, wheel, or WebUI container upgrade is required on a compatible host. If the local check lists missing dependencies, the WebUI runtime needs those libraries for Match. Nothing is installed automatically.
+
+For changed decks, continue using the [normal folder workflow](#large-libraries-on-the-webui-host) below and repeat your usual copy step if needed. For split libraries, follow the [two-Function instructions](#two-function-installation).
 
 ## Large libraries on the WebUI host
 
@@ -39,7 +57,7 @@ This check is read-only. It lists container mount destinations, looks for a bind
 
 ### 2. Build the folder on the host
 
-Use the updated project files and [build the new image](BUILD.md) once. Keep the certificates and embedding settings. Put approved decks in `decks/` and wait for transfers to finish. Keep the same ID to reuse compatible cached OCR and embeddings. For a first test without provider calls, substitute `--sample --folder --id slide_pilot_demo` and use that ID throughout.
+Use your existing packaging image. For a new installation, [build the image](BUILD.md) once. Keep the certificates and embedding settings. Put approved decks in `decks/` and wait for transfers to finish. Keep the same ID to reuse compatible cached OCR and embeddings. For a first test without provider calls, substitute `--sample --folder --id slide_pilot_demo` and use that ID throughout.
 
 ```sh
 sh package.sh --hybrid --folder --id slide_pilot_vision --name "Slide Pilot Vision"
@@ -65,7 +83,7 @@ If neither path is available, the container owner can mount **only the prepared 
 
 1. In **Admin Panel → Functions**, back up your existing Pipe privately and replace its code with `data/packages/slide_pilot_vision.py`. For a fresh installation import only `data/packages/slide_pilot_vision.json`. Keep the old Data Function disabled if present.
 2. In the Pipe's administrator **Valves**, set `LIBRARY_DIR` to the printed container path and leave `RENDER_URL` blank. Retain your `VISION_MODEL`, `EMBED_MODEL`, optional `RERANK_MODEL` and `ALLOWED_USERS`. Confirm [private model access](#keep-the-slides-private) before enabling chat.
-3. As an approved administrator, send `Check library`. It opens every referenced PDF and renders one small page locally without calling a model. Then try `List decks`, `Search: <slide title>` and a pinned diagram question. Search uses the cached text and vector index. Only visual reads open the selected PDF during ordinary chat.
+3. As an approved administrator, run the [reader checks](#upgrade-an-existing-folder-pipe) and send `Check library`. It opens every referenced PDF and renders one small page locally without calling a model. Then try `List decks`, `Search: <slide title>` and a pinned diagram question. Search uses the cached text and vector index. Only visual reads open the selected PDF during ordinary chat.
 
 ### Updates and large-file limits
 

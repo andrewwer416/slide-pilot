@@ -1,4 +1,4 @@
-"""Build a small chat Pipe and a folder or inactive Open WebUI data Function."""
+"""Build a chat Pipe and a folder or inactive Open WebUI data Function."""
 
 import argparse
 import base64
@@ -134,6 +134,10 @@ def function_code(data="", data_id="", folder_id=""):
     code = code.replace('SNAPSHOT = ""', f'SNAPSHOT = "{data}"')
     code = code.replace('DATA_ID = ""', "DATA_ID = " + json.dumps(data_id))
     code = code.replace('FOLDER_ID = ""', "FOLDER_ID = " + json.dumps(folder_id))
+    if folder_id:
+        from webui_match.build import integrate
+
+        code = integrate(code)
     compile(code, "slide_pilot.py", "exec")
     return code
 
@@ -363,13 +367,27 @@ def export_folder(root, target, name, identifier):
     if folder.is_symlink():
         raise ValueError("Use a real library directory.")
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Check the host-side reader and model files before publishing a new index.
+    code = function_code(folder_id=identifier)
     library = snapshot(root, folder)
     library["id"] = identifier
+    write_function(target, name, identifier, code)
     # Publish last. Old indexes and in-flight reads still point at immutable PDFs.
     documents.write_json(folder / "library.json", library)
-    write_function(target, name, identifier, function_code(folder_id=identifier))
     print(
-        f"Published {folder.name}/. Install only the {identifier} Pipe and set LIBRARY_DIR to the folder inside WebUI. No data Function needed."
+        f"Published {folder.name}/. Keep LIBRARY_DIR pointed at the matching folder inside WebUI."
+    )
+    folder_instructions(identifier)
+
+
+def folder_instructions(identifier):
+    print(
+        f"Match RC8 included. For an existing chat Pipe, edit it in Admin Panel → Functions "
+        f"and paste the contents of {identifier}.py. Keep the same ID and Valves. "
+        f"Use {identifier}.json only for a new installation."
+    )
+    print(
+        "Test with Check reader, then Check reader live. For vLLM use MATCH_PROTOCOL=vllm or auto."
     )
 
 
@@ -405,7 +423,7 @@ def main():
     parser.add_argument(
         "--code-only",
         action="store_true",
-        help="Write only the small Pipe. Use the original --id and include --folder for folder libraries.",
+        help="Write only the chat Pipe. Use the original --id and include --folder for folder libraries.",
     )
     parser.add_argument(
         "--hybrid",
@@ -528,6 +546,9 @@ def main():
             if args.folder
             else function_code("", identifier + "_data"),
         )
+        if args.folder:
+            print("Code only. The existing library was left unchanged.")
+            folder_instructions(identifier)
         return
     # Each audience has its own index, including during simultaneous builds.
     documents.DATA = root / "cache" / identifier

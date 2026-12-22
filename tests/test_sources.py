@@ -4,6 +4,7 @@ import base64
 import importlib.util
 import io
 import json
+import linecache
 import shutil
 import subprocess
 import sys
@@ -65,6 +66,10 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
         )
         self.m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.m)
+        # The asyncio debug runner caches every distinct temporary source path.
+        # Release this fixture's source and embedded model data at teardown.
+        self.addCleanup(linecache.cache.pop, spec.origin, None)
+        self.addCleanup(self.m.__dict__.clear)
         self.request = NS(app=NS(state=NS(MODELS={"vision": {"id": "vision"}})))
         self.reader = self.m.Pipe()
         # Most existing fixtures exercise the optional text-first tool path.

@@ -1,0 +1,23 @@
+The English crop recognizer is PaddlePaddle's en_PP-OCRv5_mobile_rec_onnx.
+The source repository identifies the license as Apache-2.0. A copy is in
+Apache-2.0.txt. The reader runs the model locally using ONNX Runtime.
+
+https://huggingface.co/PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx/tree/3fafbc3b5dcf93dd72add9f48368be8a3a2cd33b
+
+english.onnx is inference.onnx unchanged, SHA-256
+b5f833dfc5d0eb71da397b4efa06ebeee9b431b690a47d6af40d77d8eabc557f
+
+english.txt is adapted from the 436 character entries in the PostProcess
+character_dict field of inference.yml. These entries have been extracted
+and concatenated in their original order with no delimiters or line breaks.
+The source file's SHA-256 is
+27e91d0582f40168aa218303c76e184bc78fa7a5d105aad0cfbad8458b441067
+
+The printed text detector is PaddlePaddle's PP-OCRv5_mobile_det_onnx.
+It runs locally. The upstream repository identifies its license as
+Apache-2.0. The license text is included in Apache-2.0.txt.
+
+https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/tree/e6f4fa85f00e168c862bc462aebca69eef9b3d3d
+
+lettering.onnx is inference.onnx unchanged, SHA-256
+a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d

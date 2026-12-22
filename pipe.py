@@ -78,6 +78,8 @@ from slide_core import (
 SNAPSHOT = ""
 DATA_ID = ""
 FOLDER_ID = ""
+# Folder builds append the self-contained diagram reader after this template.
+MATCH = None
 
 
 @lru_cache(maxsize=1)
@@ -4547,6 +4549,16 @@ class Pipe:
             default="",
             description="Optional registered Nemotron 3.5 Rerank model ID. Sends up to 25 candidates to /classify and keeps five. Blank disables reranking.",
         )
+        if FOLDER_ID:
+            MATCH_PROTOCOL: Literal["auto", "vllm", "llama", "openai"] = Field(
+                default="auto",
+                description="Auto starts with vLLM structured outputs. Select llama for llama.cpp, or openai for JSON mode. Test with Check reader live.",
+            )
+            MATCH_READER: Literal["Auto", "Inkling", "Glimmer"] = Field(
+                default="Auto",
+                description="Auto recognizes Muse and Glimmer in the vision model ID and otherwise uses Inkling. Override for custom aliases.",
+            )
+
         LIBRARY_DIR: str = Field(
             default="",
             description="Folder packages only. Absolute path to the private library inside the WebUI backend.",
@@ -4638,6 +4650,18 @@ class Pipe:
                 return await asyncio.to_thread(check_renderer, self.valves)
             except SourceError as exc:
                 return str(exc)
+        if MATCH is not None and question.casefold() in {
+            "check reader",
+            "check reader live",
+        }:
+            if __user__["role"] != "admin":
+                return "Access denied. Only an approved administrator can check the reader."
+            return await MATCH.check(
+                self,
+                __request__,
+                __user__,
+                live=question.casefold() == "check reader live",
+            )
         if question.casefold() == "check library":
             if __user__["role"] != "admin":
                 return "Access denied. Only an approved administrator can check the library."
@@ -4711,7 +4735,19 @@ class Pipe:
             guarded = reader.EVIDENCE_MODE == "Strict" and relation
         else:
             relation = False
-        if relation:
+        measured = (
+            MATCH is not None
+            and level == "high"
+            and command not in ("keywords", "search")
+            and reader.EVIDENCE_MODE == "Auto"
+            and not reader.RENDER_URL.strip()
+            and reader.HIGH_FULL_PAGE_FIRST
+            and not comparison
+            and (not pins or len(pins) == 1)
+            and bool(snapshot.get("sources"))
+            and MATCH.eligible(question)
+        )
+        if relation and not measured:
             try:
                 direct = await asyncio.to_thread(
                     attachment_answer,
@@ -4823,6 +4859,19 @@ class Pipe:
         elif rerank and candidates:
             method += " One match. Reranking skipped."
         candidates = candidates[:5]
+        if measured:
+            return warning + await MATCH.read(
+                reader,
+                request,
+                user,
+                model,
+                question,
+                timer,
+                snapshot,
+                allowed,
+                candidates,
+                pinned=bool(pins),
+            )
         if guarded:
             return warning + unverified_relationship(candidates)
         if command == "search":

@@ -1,0 +1,336 @@
+"""Folder upgrade and authenticated vision transport regression tests."""
+
+import __future__
+
+import asyncio
+import base64
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from PIL import Image
+
+import documents
+import package_model
+import pipe
+from webui_match import build
+from webui_match.reader.gateway import Gateway, ReaderError
+
+
+def reply(text='{"color":"blue"}', finish="stop"):
+    return dict(choices=[dict(message=dict(content=text), finish_reason=finish)])
+
+
+class TransportTests(unittest.IsolatedAsyncioTestCase):
+    def gateway(self, generate, protocol="auto", profile="muse"):
+        return Gateway("registered", profile, protocol, generate, pipe.provider_failure)
+
+    async def test_format_retry_is_bounded_and_does_not_change_models(self):
+        payloads = []
+
+        async def provider(payload):
+            payloads.append(payload)
+            if len(payloads) == 1:
+                payload["messages"].clear()
+                return {
+                    "error": {
+                        "code": "400",
+                        "message": "Unsupported parameter structured_outputs",
+                    }
+                }
+            return reply()
+
+        client = self.gateway(provider)
+        await client.probe()
+        await client.probe()
+        self.assertEqual(client.protocol, "openai")
+        self.assertEqual(len(payloads), 3)
+        self.assertIn("structured_outputs", payloads[0])
+        for payload in payloads[1:]:
+            self.assertEqual(payload["model"], "registered")
+            self.assertTrue(payload["messages"])
+            self.assertEqual(payload["response_format"], {"type": "json_object"})
+            self.assertNotIn("structured_outputs", payload)
+        fail = AsyncMock(
+            return_value=SimpleNamespace(
+                status_code=422,
+                body=b"unsupported structured_outputs or response_format",
+            )
+        )
+        with self.assertRaisesRegex(ReaderError, "HTTP 422"):
+            await self.gateway(fail).probe()
+        self.assertEqual(fail.await_count, 2)
+
+    async def test_explicit_protocols_and_object_direction(self):
+        for protocol, key in (
+            ("vllm", "structured_outputs"),
+            ("openai", "response_format"),
+            ("llama", "grammar"),
+        ):
+            send = AsyncMock(return_value=reply())
+            await self.gateway(send, protocol).probe()
+            payload = send.await_args.args[0]
+            self.assertEqual(
+                set(payload) & {"structured_outputs", "response_format", "grammar"},
+                {key},
+            )
+            self.assertEqual("chat_template_kwargs" in payload, protocol == "llama")
+            if protocol == "vllm":
+                grammar = payload[key]["grammar"]
+                self.assertTrue(grammar.startswith("root ::= "))
+                self.assertNotIn("<|", grammar)
+        send = AsyncMock(return_value=reply('{"group":"B"}'))
+        client = self.gateway(send, "openai")
+        base = dict(
+            model="registered",
+            stream=False,
+            messages=[dict(content=[dict(text="group")])],
+        )
+        self.assertEqual(
+            await client.observe(base, '"A" | "B" | "?"', "direction"), "B"
+        )
+        self.assertEqual(base["messages"][0]["content"][0]["text"], "group")
+
+    async def test_rejections_never_echo_provider_text_or_retry(self):
+        cases = [
+            ({"error": {"code": 403, "message": "PRIVATE grammar"}}, "HTTP 403"),
+            ({"detail": "PRIVATE grammar", "status": 429}, "HTTP 429"),
+            (SimpleNamespace(status_code=413, body=b"PRIVATE grammar"), "HTTP 413"),
+            (
+                {
+                    "error": "maximum context length PRIVATE structured_outputs",
+                    "status_code": 400,
+                },
+                "Context limit",
+            ),
+            ({"error": "PRIVATE grammar", "status": 503}, "HTTP 503"),
+            (reply("PRIVATE", "length"), "token limit"),
+            (reply("PRIVATE", "content_filter"), "declined"),
+            (reply("PRIVATE"), "structured answer"),
+            (reply(None), "no answer text"),
+            (reply('{"color":"red"}'), "incorrectly"),
+            ({"choices": [], "metadata": "PRIVATE"}, "no completion choices"),
+        ]
+        for response, message in cases:
+            with self.subTest(case=message):
+                send = AsyncMock(return_value=response)
+                with self.assertRaisesRegex(ReaderError, message) as exc:
+                    await self.gateway(send).probe()
+                self.assertNotIn("PRIVATE", str(exc.exception))
+                send.assert_awaited_once()
+        timeout = AsyncMock(side_effect=asyncio.TimeoutError())
+        with self.assertRaises(asyncio.TimeoutError):
+            await self.gateway(timeout).probe()
+        timeout.assert_awaited_once()
+
+    async def test_report_raised_gateway_error_and_explicit_format(self):
+        err = RuntimeError("PRIVATE")
+        err.status_code = 400
+        err.detail = "invalid grammar PRIVATE"
+        send = AsyncMock(side_effect=err)
+        with self.assertRaisesRegex(ReaderError, "MATCH_PROTOCOL to vllm") as exc:
+            await self.gateway(send, "llama").probe()
+        self.assertNotIn("PRIVATE", str(exc.exception))
+        send.assert_awaited_once()
+
+    async def test_handle_json_response_and_text_parts(self):
+        data = reply(
+            [
+                {"type": "reasoning", "text": "PRIVATE"},
+                {"type": "output_text", "text": '{"color":"blue"}'},
+            ]
+        )
+        send = AsyncMock(
+            return_value=SimpleNamespace(
+                status_code=200, body=json.dumps(data).encode()
+            )
+        )
+        await self.gateway(send).probe()
+        send.assert_awaited_once()
+
+    async def test_wrong_model_and_streaming_blocked(self):
+        send = AsyncMock()
+        for model, stream in (("other", False), ("registered", True)):
+            with self.assertRaises(ReaderError):
+                await self.gateway(send).observe(
+                    dict(model=model, stream=stream), "", "probe"
+                )
+        send.assert_not_awaited()
+
+
+class FolderUpgradeTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Exercise the CLI output, including the transient module lifecycle
+        # used by WebUI. Never regenerate the index during a code-only update.
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root)
+            original = data / "packages/ops_9_library/library.json"
+            original.parent.mkdir(parents=True)
+            original.write_bytes(b"private index stays intact")
+            args = [
+                "package_model.py",
+                "--folder",
+                "--code-only",
+                "--id",
+                "ops_9",
+                "--name",
+                "Ops",
+            ]
+            with (
+                patch.object(documents, "DATA", data),
+                patch.object(sys, "argv", args),
+                patch.object(documents, "build", side_effect=AssertionError),
+            ):
+                package_model.main()
+            testcase = unittest.TestCase()
+            testcase.assertEqual(original.read_bytes(), b"private index stays intact")
+            file = data / "packages/ops_9.py"
+            [item] = json.loads(file.with_suffix(".json").read_bytes())
+            testcase.assertEqual(
+                (item["id"], item["name"], item["type"]), ("ops_9", "Ops", "pipe")
+            )
+            testcase.assertFalse(item["is_global"] or item["is_active"])
+            source = item.pop("content")
+            testcase.assertEqual(source, file.read_text())
+            for token in (
+                "from match_reader",
+                "from webui_match",
+                "pip install",
+                "requirements:",
+                "private index stays intact",
+            ):
+                testcase.assertNotIn(token, source)
+            module = ModuleType("folder_ops")
+            with patch.dict(sys.modules, {module.__name__: module}):
+                exec(
+                    compile(
+                        source,
+                        "ops_9.py",
+                        "exec",
+                        flags=__future__.annotations.compiler_flag,
+                    ),
+                    vars(module),
+                )
+                module.Pipe()
+            del source
+            cls.module = module
+
+    async def test_admin_check_and_live_probe_with_large_library(self):
+        m = self.module
+        self.assertEqual(m.FOLDER_ID, "ops_9")
+        self.assertEqual(len(m._SP_ASSETS), 8)
+        self.assertEqual(sum(name.endswith(".onnx") for name in m._SP_ASSETS), 7)
+        self.assertTrue(m.MATCH.eligible("Match the trees to their location"))
+        self.assertFalse(m.MATCH.eligible("Summarize each slide"))
+        account = SimpleNamespace(id="approved")
+        get_user = AsyncMock(return_value=account)
+        generate = AsyncMock(return_value=reply())
+        model = "Muse-Glimmer-1.5"
+        request = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(MODELS={model: {"id": model}}))
+        )
+        reader = m.Pipe()
+        role = {"id": "approved", "role": "admin"}
+
+        async def ask(q, identity=role):
+            messages = [
+                dict(role="user", content="PRIVATE HISTORY"),
+                dict(role="user", content=q),
+            ]
+            return await reader.pipe(
+                dict(model="ops_9", messages=messages), identity, request
+            )
+
+        modules = {
+            "open_webui.models.users": SimpleNamespace(
+                Users=SimpleNamespace(get_user_by_id=get_user)
+            ),
+            "open_webui.utils.chat": SimpleNamespace(generate_chat_completion=generate),
+        }
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.dict(sys.modules, modules),
+            patch.object(m, "_sp_local_check", return_value="") as local,
+        ):
+            key = "a" * 64
+            slides = [
+                dict(
+                    source=key,
+                    page=i,
+                    slide=i,
+                    deck="PRIVATE.pdf",
+                    revision=key,
+                    text="PRIVATE LABEL",
+                )
+                for i in range(1, 52)
+            ]
+            index = dict(
+                format="pdf-folder-v1",
+                id="ops_9",
+                sources={key: 24},
+                vectors={},
+                dimensions=0,
+                style=None,
+                slides=slides,
+            )
+            (Path(root) / "library.json").write_text(json.dumps(index))
+            reader.valves = reader.Valves(
+                ALLOWED_USERS="approved",
+                LIBRARY_DIR=str(Path(root).resolve()),
+                VISION_MODEL="unused",
+                HIGH_VISION_MODEL=model,
+            )
+            self.assertEqual(reader.valves.MATCH_PROTOCOL, "auto")
+            for identity in (
+                {"id": "unknown", "role": "admin"},
+                {"id": "approved", "role": "user"},
+            ):
+                self.assertIn("denied", await ask("Check reader live", identity))
+            local.assert_not_called()
+            get_user.assert_not_awaited()
+            result = await ask("Check reader")
+            self.assertIn("51 slides", result)
+            self.assertIn("Glimmer profile", result)
+            self.assertIn("No inference", result)
+            generate.assert_not_awaited()
+            self.assertIn("Vision test passed", await ask("Check reader live"))
+            get_user.assert_awaited_once_with("approved")
+            generate.assert_awaited_once()
+            req, payload, who = generate.await_args.args
+            self.assertIs(req, request)
+            self.assertIs(who, account)
+            self.assertEqual(payload["model"], model)
+            self.assertIn("structured_outputs", payload)
+            self.assertFalse(payload["stream"])
+            self.assertNotIn("PRIVATE", json.dumps(payload))
+            url = payload["messages"][-1]["content"][0]["image_url"]["url"]
+            with Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))) as image:
+                self.assertEqual(image.size, (256, 256))
+                self.assertEqual(image.getpixel((0, 0)), (0, 0, 255))
+            generate.return_value = dict(error=dict(code=401, message="PRIVATE"))
+            result = await ask("Check reader live")
+            self.assertIn("HTTP 401", result)
+            self.assertNotIn("PRIVATE", result)
+            reader.valves.HIGH_VISION_MODEL = "unknown"
+            self.assertIn("not found", await ask("Check reader live"))
+            self.assertEqual(generate.await_count, 2)
+
+    def test_inventory_is_pinned_and_split_builds_stay_independent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "weights").mkdir()
+            (root / "models.json").write_bytes(
+                (build.HERE / "models.json").read_bytes()
+            )
+            with self.assertRaisesRegex(ValueError, "inventory"):
+                build.models(root)
+        with patch.object(build, "integrate", side_effect=AssertionError):
+            source = package_model.function_code(data_id="ops_9_data")
+            self.assertNotIn("_SP_ASSETS =", source)
+            self.assertNotIn("_sp_module_", source)
