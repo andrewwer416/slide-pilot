@@ -1,10 +1,20 @@
 # Slide Pilot Match RC8 for the Open WebUI Admin Panel
 
-[Download the one-file Function](https://raw.githubusercontent.com/andrewwer416/slide-pilot/webui-match/slide_pilot_vision_match.json) and save it as `slide_pilot_vision_match.json`. If your browser opens the JSON, use **Save As**. The file is about 28 MiB because it includes the reader and seven small CPU model files.
+Use your existing Slide Pilot **folder library**, Docker image and registered vision model. You can upgrade in place. The Python file and JSON contain identical Function code, including seven small CPU models. Pick one method. Each file is about 28 MiB. Neither method runs an installer.
 
-Use this edition with an existing Slide Pilot **folder library**. Keep your working Function in place. You can use the same Docker image, published library and registered vision model. The Function makes no package installations. There is no new service or CLI to run.
+## Upgrade your current Pipe in place
 
-## Import once
+1. In **Admin Panel → Functions**, export a private backup of your existing Slide Pilot chat Pipe. Save its Valve values separately, since an export can omit them.
+2. [Save the Python file](https://raw.githubusercontent.com/andrewwer416/slide-pilot/webui-match/slide_pilot_vision_match.py). Open it as plain text and copy the entire contents. You do not need to run it.
+3. Choose **Edit** on that same chat Pipe. Replace the code with the copied Python, leave the name and ID unchanged, then save. This changes the Function for everyone who already has access.
+4. Review the existing **Valves**. Confirm `ALLOWED_USERS`, `LIBRARY_DIR` and your model IDs. Set `LIBRARY_ID` to the ID used in the original folder packaging command if it differs from `slide_pilot_vision`. For vLLM structured outputs select `vllm` in `MATCH_PROTOCOL`.
+5. Start a new chat with that same Pipe as an allowed administrator. Send **Check reader**, then **Check library**. Use **High** effort and **Auto** evidence for a diagram question. The checks make no live vision requests.
+
+Keep using the edited Pipe. If you need to roll back, restore your saved Python and check the original Valves. If you customized the Python inside the old Pipe, replacing its code replaces those edits as well.
+
+## Optional separate test Pipe
+
+[Download the JSON](https://raw.githubusercontent.com/andrewwer416/slide-pilot/webui-match/slide_pilot_vision_match.json) only if you want to switch between the old and new versions during testing. Save it as `slide_pilot_vision_match.json`.
 
 1. In **Admin Panel → Functions**, choose **Import** and select the JSON. It creates **Slide Pilot Vision · Match RC8** under the new ID `slide_pilot_vision_match`. Keep it private and review the Function before activation.
 2. Open the new Function's **Valves**. Copy `ALLOWED_USERS`, `LIBRARY_DIR` and `VISION_MODEL` from your working Pipe. Include the administrator account that will test it. Copy `HIGH_VISION_MODEL`, `EMBED_MODEL` and `RERANK_MODEL` if you use them. Restrict access to the same audience as your library.
@@ -16,7 +26,7 @@ Use this edition with an existing Slide Pilot **folder library**. Keep your work
 
 Use the same `package.sh` and `webui_library.py` commands from your existing Slide Pilot folder when you change your decks. Keep the same folder mode, ID and embedding settings. Repeat your existing copy step if your installation uses a volume copy. The index and PDFs are read from that existing location. The original packager still generates its own chat JSON. Leave the Match Function installed when refreshing only the library. You do not need to run `upgrade.sh`, use a separate clone, regenerate a companion or install the standalone wheel.
 
-To roll back, disable the Match Function and select the original Pipe. This does not change the library. The separate CLI, MCP and wheel setup is for users who want those interfaces.
+If you chose a separate Pipe, disable it and select the original Pipe to roll back. This does not change the library. The separate CLI, MCP and wheel setup is for users who want those interfaces.
 
 ## What is checked
 
