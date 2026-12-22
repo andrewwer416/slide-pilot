@@ -29,8 +29,137 @@ def reply(text='{"color":"blue"}', finish="stop"):
 
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):
-    def gateway(self, generate, protocol="auto", profile="muse"):
-        return Gateway("registered", profile, protocol, generate, pipe.provider_failure)
+    def gateway(self, generate, protocol="auto", profile="muse", limit=0):
+        return Gateway(
+            "registered",
+            profile,
+            protocol,
+            generate,
+            pipe.provider_failure,
+            max_tokens=limit,
+        )
+
+    async def test_small_answer_budgets_leave_reasoning_room_on_vllm(self):
+        for profile, effort in (("muse", "low"), ("inkling", "minimal")):
+            send = AsyncMock(side_effect=[reply('{"view":1}'), reply("B")])
+            client = self.gateway(send, "vllm", profile)
+            for stage, tokens in (("select", 30), ("direction", 16)):
+                original = dict(model="registered", stream=False, max_tokens=tokens)
+                await client.observe(original, '"1"', stage)
+                payload = send.await_args.args[0]
+                self.assertEqual(payload["reasoning_effort"], effort)
+                self.assertEqual(payload["max_completion_tokens"], 2048)
+                self.assertNotIn("max_tokens", payload)
+                self.assertEqual(original["max_tokens"], tokens)
+                self.assertNotIn("reasoning_effort", original)
+
+    async def test_retry_only_the_interrupted_request_and_never_accept_cutoff_json(
+        self,
+    ):
+        budgets = []
+
+        async def send(payload):
+            budgets.append(payload["max_completion_tokens"])
+            self.assertEqual(payload["model"], "registered")
+            self.assertEqual(payload["messages"], [{"content": "test image"}])
+            self.assertIn("structured_outputs", payload)
+            payload["messages"].clear()
+            if len(budgets) == 1:
+                return reply('{"view":1}', "length")
+            if len(budgets) == 2:
+                return reply('{"view":2}')
+            return reply("A", "length")
+
+        client = self.gateway(send)
+        base = dict(
+            model="registered",
+            stream=False,
+            max_tokens=30,
+            messages=[dict(content="test image")],
+        )
+        result = await client.observe(base, '"1" | "2"', "select")
+        self.assertEqual(json.loads(result), {"view": 2})
+        with self.assertRaisesRegex(ReaderError, "token limit"):
+            await client.observe(base, '"A" | "B"', "direction")
+        self.assertEqual(budgets, [2048, 8192, 8192])
+        self.assertEqual(client.calls, 3)
+        self.assertEqual(len(base["messages"]), 1)
+        self.assertEqual(base["max_tokens"], 30)
+
+    async def test_truncation_limit_and_redacted_usage(self):
+        for cap, budget in (
+            (0, [2048, 8192]),
+            (96, [96]),
+            (2048, [2048]),
+            (3072, [2048, 3072]),
+            (131072, [2048, 8192]),
+        ):
+            with self.subTest(cap=cap):
+                data = reply("PRIVATE", "length")
+                data["choices"][0]["message"]["reasoning"] = "PRIVATE"
+                data["usage"] = dict(
+                    completion_tokens=91,
+                    completion_tokens_details=dict(
+                        reasoning_tokens=89, private="PRIVATE"
+                    ),
+                )
+                send = AsyncMock(return_value=data)
+                with self.assertRaisesRegex(ReaderError, "token limit") as exc:
+                    await self.gateway(send, limit=cap).probe()
+                self.assertEqual(
+                    [
+                        call.args[0]["max_completion_tokens"]
+                        for call in send.await_args_list
+                    ],
+                    budget,
+                )
+                self.assertIn(f"requested {budget[-1]}", str(exc.exception))
+                self.assertIn("completion_tokens=91", str(exc.exception))
+                self.assertIn("reasoning_tokens=89", str(exc.exception))
+                self.assertNotIn("PRIVATE", str(exc.exception))
+                if budget[-1] < 8192:
+                    self.assertIn("VISION_MAX_TOKENS", str(exc.exception))
+        data["usage"] = dict(
+            completion_tokens="PRIVATE",
+            completion_tokens_details={"reasoning_tokens": True},
+        )
+        with self.assertRaisesRegex(ReaderError, "token limit") as exc:
+            await self.gateway(AsyncMock(return_value=data)).probe()
+        for field in ("PRIVATE", "completion_tokens=", "reasoning_tokens="):
+            self.assertNotIn(field, str(exc.exception))
+
+    async def test_format_fallback_and_truncation_are_independently_bounded(self):
+        unavailable = {
+            "error": {"code": 400, "message": "unsupported structured_outputs"}
+        }
+        for order in (
+            [unavailable, reply(None, "length")],
+            [reply(None, "length"), unavailable],
+        ):
+            send = AsyncMock(side_effect=[*order, reply()])
+            client = self.gateway(send)
+            await client.probe()
+            self.assertEqual(client.protocol, "openai")
+            self.assertEqual(client.calls, 3)
+            self.assertEqual(send.await_args.args[0]["max_tokens"], 8192)
+            self.assertNotIn("structured_outputs", send.await_args.args[0])
+        send = AsyncMock(
+            side_effect=[reply(None, "length"), {"status": 403, "detail": "PRIVATE"}]
+        )
+        with self.assertRaisesRegex(ReaderError, "HTTP 403"):
+            await self.gateway(send).probe()
+        self.assertEqual(send.await_count, 2)
+
+    async def test_llama_grammar_keeps_its_original_limits_until_a_cutoff(self):
+        send = AsyncMock(side_effect=[reply(None, "length"), reply()])
+        await self.gateway(send, "llama").probe()
+        first, second = [call.args[0] for call in send.await_args_list]
+        self.assertEqual(first["max_tokens"], 256)
+        self.assertEqual(second["max_tokens"], 8192)
+        self.assertEqual(first["grammar"], second["grammar"])
+        self.assertEqual(first["chat_template_kwargs"], {"reasoning_effort": "low"})
+        self.assertNotIn("reasoning_effort", first)
+        self.assertNotIn("max_completion_tokens", first)
 
     async def test_format_retry_is_bounded_and_does_not_change_models(self):
         payloads = []
@@ -111,7 +240,18 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                 "Context limit",
             ),
             ({"error": "PRIVATE grammar", "status": 503}, "HTTP 503"),
-            (reply("PRIVATE", "length"), "token limit"),
+            (
+                {"error": "PRIVATE invalid reasoning_effort", "status": 422},
+                "diagram reasoning setting",
+            ),
+            (
+                {
+                    "choices": [
+                        dict(finish_reason="length", message={"refusal": "PRIVATE"})
+                    ]
+                },
+                "declined",
+            ),
             (reply("PRIVATE", "content_filter"), "declined"),
             (reply("PRIVATE"), "structured answer"),
             (reply(None), "no answer text"),
@@ -300,7 +440,12 @@ class FolderUpgradeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("51 slides", result)
             self.assertIn("selects one slide before diagram analysis", result)
             self.assertIn("Glimmer profile", result)
+            self.assertIn("reasoning_effort=low", result)
+            self.assertIn("2048 completion tokens", result)
             self.assertIn("No inference", result)
+            settings = await ask("Check vision settings")
+            self.assertIn("reasoning_effort=low", settings)
+            self.assertIn("ordinary High reads", settings)
             generate.assert_not_awaited()
             self.assertIn("Vision test passed", await ask("Check reader live"))
             get_user.assert_awaited_once_with("approved")
@@ -309,6 +454,8 @@ class FolderUpgradeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(req, request)
             self.assertIs(who, account)
             self.assertEqual(payload["model"], model)
+            self.assertEqual(payload["max_completion_tokens"], 2048)
+            self.assertEqual(payload["reasoning_effort"], "low")
             self.assertIn("structured_outputs", payload)
             self.assertFalse(payload["stream"])
             self.assertNotIn("PRIVATE", json.dumps(payload))
@@ -333,7 +480,14 @@ class FolderUpgradeTests(unittest.IsolatedAsyncioTestCase):
         request = SimpleNamespace(
             app=SimpleNamespace(state=SimpleNamespace(MODELS={model: {"id": model}}))
         )
-        generate = AsyncMock(side_effect=[reply('{"view":0}'), reply('{"view":1}')])
+        # A parseable but truncated choice must never trigger analysis.
+        generate = AsyncMock(
+            side_effect=[
+                reply('{"view":1}', "length"),
+                reply('{"view":0}'),
+                reply('{"view":1}'),
+            ]
+        )
         modules = {
             "open_webui.models.users": SimpleNamespace(
                 Users=SimpleNamespace(get_user_by_id=AsyncMock(return_value=account))
@@ -391,20 +545,27 @@ class FolderUpgradeTests(unittest.IsolatedAsyncioTestCase):
                 LIBRARY_DIR=str(folder),
                 VISION_MODEL=model,
                 MATCH_PROTOCOL="vllm",
+                VISION_MAX_TOKENS=3072,
             )
             question = "High: Match the trees to their locations"
             body = dict(model="ops_9", messages=[dict(role="user", content=question)])
             refused = await reader.pipe(body, account, request)
             self.assertIn("could not find a slide", refused)
             analyze.assert_not_called()
-            self.assertEqual(generate.await_count, 1)
+            self.assertEqual(generate.await_count, 2)
             analyze.return_value = dict(
                 state="no_links", source="Forest.pptx", page=1, rows=[]
             )
             answer = await reader.pipe(body, account, request)
             self.assertIn("**Forest.pptx** · 7", answer)
             self.assertIn("1 candidate slide · 1 slide analyzed", answer)
-            self.assertEqual(generate.await_count, 2)
+            self.assertEqual(
+                [
+                    call.args[1]["max_completion_tokens"]
+                    for call in generate.await_args_list
+                ],
+                [2048, 3072, 2048],
+            )
             analyze.assert_called_once()
             page = analyze.call_args.args[0]
             self.assertEqual((page.digest, page.number), (hit, 1))

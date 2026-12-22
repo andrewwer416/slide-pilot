@@ -167,6 +167,12 @@ def _sp_local_check():
         _SP_READING.release()
 
 
+def _sp_settings(valves, model):
+    return _sp_load("gateway").policy(
+        _sp_profile(valves, model), valves.MATCH_PROTOCOL, valves.VISION_MAX_TOKENS
+    )
+
+
 async def _sp_check_reader(owner, request, identity, *, live):
     valves = owner.valves
     notes = []
@@ -193,6 +199,7 @@ async def _sp_check_reader(owner, request, identity, *, live):
             notes.append(
                 f"Registered vision model · {name} profile · {valves.MATCH_PROTOCOL} format"
             )
+            notes.append(_sp_settings(valves, model))
         except (AttributeError, VisionFailure) as exc:
             ready = False
             notes.append(
@@ -227,7 +234,7 @@ async def _sp_check_reader(owner, request, identity, *, live):
         user = await Users.get_user_by_id(identity["id"])
         if not user:
             return "Access denied."
-        gateway = _sp_gateway(request, user, model, profile, valves.MATCH_PROTOCOL)
+        gateway = _sp_gateway(request, user, model, profile, valves)
         try:
             await asyncio.wait_for(
                 gateway.probe(), timeout=min(60, valves.HIGH_TIMEOUT_SECONDS)
@@ -253,14 +260,19 @@ async def _sp_check_reader(owner, request, identity, *, live):
     )
 
 
-def _sp_gateway(request, user, model, profile, protocol):
+def _sp_gateway(request, user, model, profile, valves):
     from open_webui.utils.chat import generate_chat_completion
 
     async def generate(payload):
         return await generate_chat_completion(request, payload, user)
 
     return _sp_load("gateway").Gateway(
-        model, profile, protocol, generate, provider_failure
+        model,
+        profile,
+        valves.MATCH_PROTOCOL,
+        generate,
+        provider_failure,
+        max_tokens=valves.VISION_MAX_TOKENS,
     )
 
 
@@ -296,7 +308,7 @@ async def _sp_read(
         if await asyncio.to_thread(_sp_support):
             return _SP_UNAVAILABLE
         binding = await asyncio.to_thread(_sp_load, "webui")
-        gateway = _sp_gateway(request, user, model, profile, reader.MATCH_PROTOCOL)
+        gateway = _sp_gateway(request, user, model, profile, reader)
         scoped, method = binding.shortlist(
             allowed, candidates, pinned=pinned, document_tools=reader.DOCUMENT_TOOLS
         )
@@ -370,8 +382,11 @@ async def _sp_read(
         + method
         + " · "
         + effort
+        + (" · 1 token limit retry" if gateway.expanded else "")
         + "\n\n</details>"
     )
 
 
-MATCH = _SPNamespace(eligible=_sp_eligible, check=_sp_check_reader, read=_sp_read)
+MATCH = _SPNamespace(
+    eligible=_sp_eligible, check=_sp_check_reader, read=_sp_read, settings=_sp_settings
+)

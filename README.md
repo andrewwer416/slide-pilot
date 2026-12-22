@@ -38,6 +38,8 @@ sh package.sh --code-only --folder --id slide_pilot_vision --name "Slide Pilot V
 
 For a large library, the diagram reader selects one slide using the index and small previews. Only that slide receives full diagram analysis. A named slide skips previews. The reader verifies PDFs in chunks and reads the selected page from disk. If you saw the old 256 MiB error, update the Pipe using the command above. You can keep the existing PDFs intact.
 
+If the vision model hit a token limit, use the same code-only update and leave `VISION_MAX_TOKENS=0` for automatic limits. On vLLM, Match requests 2,048 tokens for reasoning and the answer. It can retry a truncated observation once with 8,192. The Glimmer 1.5 profile requests `low` reasoning and Inkling 2 Mini requests `minimal`. **Check reader** reports the active settings. [Diagram troubleshooting](webui_match/README.md#checks-and-troubleshooting) covers saved limits and server settings.
+
 The code-only build runs offline. It leaves PDFs, indexes and embeddings unchanged. You can skip `webui_library.py` for this update. No additional clone, separate Function, wheel, or WebUI container upgrade is required on a compatible host. If the local check lists missing dependencies, the WebUI runtime needs those libraries for Match. Nothing is installed automatically.
 
 For changed decks, continue using the [normal folder workflow](#large-libraries-on-the-webui-host) below and repeat your usual copy step if needed. For split libraries, follow the [two-Function instructions](#two-function-installation).
@@ -192,7 +194,7 @@ A question about one part of a slide can use all its passes there. When a slide-
 
 ### When a larger whole page is rejected
 
-Keep `VISION_MAX_IMAGE_EDGE=4800` for the full resolution range. This shared Valve applies to every PDF render, including the first read, overviews, close-ups and High retries. It controls the maximum long edge of each individual image. Reduce it only for a known provider limit. `VISION_MAX_TOKENS` controls output tokens separately. A value of `0` omits that parameter from the Pipe's request.
+Keep `VISION_MAX_IMAGE_EDGE=4800` for the full resolution range. This shared Valve applies to every PDF render, including the first read, overviews, close-ups and High retries. It controls the maximum long edge of each individual image. Reduce it only for a known provider limit. `VISION_MAX_TOKENS` controls output tokens separately. With `0`, ordinary reads omit that parameter and Match uses its automatic diagram limits.
 
 The Pipe measures the combined base64 image data before the High full-page first read and each PDF detail pass, including retries. `HIGH_DETAIL_IMAGE_MIB` defaults to 4 MiB. Text, JSON, text-first initial calls, comparisons and Low or Medium calls are outside this budget. The provider can also enforce other limits. Legacy saved byte limits continue to apply.
 
@@ -319,7 +321,7 @@ Tested on Open WebUI v0.13.4-slim using simulated upstream model responses. Othe
 
 - `VISION_MODEL` selects the default deployment. Low and Medium request `reasoning_effort=low` and `medium`. High requests `xhigh` by default and can use a separate `HIGH_VISION_MODEL`. If your provider only accepts `high`, set `HIGH_REASONING_EFFORT` to `high`.
 - `HIGH_MAX_SLIDES` accepts 1 through 5 and defaults to 3. `HIGH_TIMEOUT_SECONDS` defaults to 900, shared across candidates. An intervening proxy or the provider can end the request sooner.
-- `VISION_MAX_TOKENS=0` leaves the token budget to the provider. Open WebUI may retain older saved values. `Check vision settings` reports limits and conflicting model settings to approved administrators without printing prompts or credentials. A response with `finish_reason=length` indicates truncation. A response with `finish_reason=stop` and no final answer can also indicate a chat template or reasoning parser issue.
+- Open WebUI may retain older saved values. `Check vision settings` reports ordinary and diagram limits and conflicting model settings to approved administrators without printing prompts or credentials. A response with `finish_reason=length` indicates truncation. A response with `finish_reason=stop` and no final answer can also indicate a chat template or reasoning parser issue.
 - If search succeeds but the diagram remains unclear, try the same question on a pinned slide. To check a 2,400-pixel view of the source, use the packaging image to render a PNG beside the data package. Inspect it locally or in another approved vision chat.
 
 ```sh

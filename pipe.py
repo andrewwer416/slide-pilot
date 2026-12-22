@@ -687,10 +687,11 @@ async def vision_settings(request, valves):
     lines = [
         "Slide Pilot" + (" " + version[1] if version else ""),
         f"VISION_MAX_TOKENS={valves.VISION_MAX_TOKENS}"
-        + (" (omitted)" if not valves.VISION_MAX_TOKENS else ""),
+        + (" (omitted for ordinary reads)" if not valves.VISION_MAX_TOKENS else ""),
         f"VISION_MAX_IMAGE_EDGE={valves.VISION_MAX_IMAGE_EDGE}px",
         f"HIGH_DETAIL_IMAGE_MIB={valves.HIGH_DETAIL_IMAGE_MIB:g}",
-        f"HIGH_REASONING_EFFORT={valves.HIGH_REASONING_EFFORT}",
+        f"HIGH_REASONING_EFFORT={valves.HIGH_REASONING_EFFORT}"
+        + (" (ordinary High reads)" if MATCH is not None else ""),
         f"HIGH_TIMEOUT_SECONDS={valves.HIGH_TIMEOUT_SECONDS}",
         f"HIGH_MAX_SLIDES={valves.HIGH_MAX_SLIDES}",
         f"HIGH_FULL_PAGE_FIRST={valves.HIGH_FULL_PAGE_FIRST}",
@@ -710,6 +711,8 @@ async def vision_settings(request, valves):
         lines.append("HIGH_VISION_MODEL blank. All efforts use VISION_MODEL.")
     if not model:
         return "\n\n".join(lines + ["Set VISION_MODEL in the Function Valves."])
+    if MATCH is not None:
+        lines.append(MATCH.settings(valves, model))
     try:
         check_vision_model(request, model)
         # The public model list can omit params. Read the same saved record
@@ -4497,7 +4500,7 @@ class Pipe:
         VISION_MAX_TOKENS: int = Field(
             default=0,
             ge=0,
-            description="Maximum completion tokens requested per vision call, including reasoning where applicable. Zero leaves the limit to the provider.",
+            description="Maximum completion tokens per vision call, including reasoning. Zero uses automatic diagram budgets and leaves ordinary reads to the provider.",
         )
         VISION_MAX_IMAGE_EDGE: int = Field(
             default=4800,
@@ -4507,7 +4510,7 @@ class Pipe:
         )
         HIGH_REASONING_EFFORT: Literal["xhigh", "high"] = Field(
             default="xhigh",
-            description="Provider reasoning_effort value for High. Choose high if the approved endpoint does not support xhigh.",
+            description="Reasoning effort for ordinary High reads. Choose high if the endpoint does not support xhigh. Match selects its own effort for diagram observations.",
         )
         HIGH_TIMEOUT_SECONDS: int = Field(
             default=900,
