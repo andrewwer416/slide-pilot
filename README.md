@@ -1,0 +1,31 @@
+# Slide Pilot Match RC8 for the Open WebUI Admin Panel
+
+[Download the one-file Function](https://raw.githubusercontent.com/andrewwer416/slide-pilot/webui-match/slide_pilot_vision_match.json) and save it as `slide_pilot_vision_match.json`. If your browser opens the JSON, use **Save As**. The file is about 28 MiB because it includes the reader and seven small CPU model files.
+
+Use this edition with an existing Slide Pilot **folder library**. Keep your working Function in place. You can use the same Docker image, published library and registered vision model. The Function makes no package installations. There is no new service or CLI to run.
+
+## Import once
+
+1. In **Admin Panel → Functions**, choose **Import** and select the JSON. It creates **Slide Pilot Vision · Match RC8** under the new ID `slide_pilot_vision_match`. Keep it private and review the Function before activation.
+2. Open the new Function's **Valves**. Copy `ALLOWED_USERS`, `LIBRARY_DIR` and `VISION_MODEL` from your working Pipe. Include the administrator account that will test it. Copy `HIGH_VISION_MODEL`, `EMBED_MODEL` and `RERANK_MODEL` if you use them. Restrict access to the same audience as your library.
+3. Leave `LIBRARY_ID` at `slide_pilot_vision` unless your original `package.sh --id` was different. Use the **original ID**. The new Function points to the same folder. Keep `RENDER_URL` empty, evidence on **Auto** and effort on **High**.
+4. If your vision server uses vLLM structured outputs, choose `vllm` under `MATCH_PROTOCOL`. The default `llama` uses llama.cpp grammar. For an endpoint supporting JSON mode choose `openai`. The server software determines this setting. The model's quantization alone cannot tell you which format it accepts. `MATCH_READER` recognizes Muse or Glimmer in the selected model ID and otherwise uses Inkling. For a custom alias choose the profile explicitly.
+5. Save, enable the new Pipe and start a chat with it. Send **Check reader** as an allowed administrator. A ready result means the library index, model registration, renderer and local CPU model loaders passed. It makes no call to your vision model. Then ask one real question, such as **High: In MyDeck.pptx slide 3, match the trees to their locations**. Replace the filename and slide number. The effort summary on a measured answer displays **Slide Pilot Match RC8**, the slide count and the number of visual observations.
+
+## Keep updating slides as usual
+
+Use the same `package.sh` and `webui_library.py` commands from your existing Slide Pilot folder when you change your decks. Keep the same folder mode, ID and embedding settings. Repeat your existing copy step if your installation uses a volume copy. The index and PDFs are read from that existing location. The original packager still generates its own chat JSON. Leave the Match Function installed when refreshing only the library. You do not need to run `upgrade.sh`, use a separate clone, regenerate a companion or install the standalone wheel.
+
+To roll back, disable the Match Function and select the original Pipe. This does not change the library. The separate CLI, MCP and wheel setup is for users who want those interfaces.
+
+## What is checked
+
+The administrator-provided JSON contains the measure-and-review reader in ordinary Python. Only model data is base64 encoded in the added reader. It never imports executable files from the slide library or edits the server's Python environment. The existing WebUI gateway receives the question and views of eligible pages under the requesting user's identity. Existing library access controls apply before reading any slide. Every approved user can query all documents in that library.
+
+The host must already support Python 3.10 or later, Pydantic 2, Pillow with scalable fonts, NumPy, OpenCV, ONNX Runtime with CPU support and PDFium. **Check reader** reports unavailable components. A ready result cannot establish how a live gateway forwards model-specific parameters. **Check library** checks the existing PDF mount. A remote renderer or a separate Data Function is outside the scope of this folder edition.
+
+The two packaged examples were verified with saved model observations and a simulated WebUI gateway. Review ambiguous diagrams against the original slide, especially where pictures, labels and lines overlap. The verification does not establish 95% accuracy on new presentations.
+
+## Source and notices
+
+The original folder Pipe comes from [Slide Pilot 4.3](https://github.com/andrewwer416/slide-pilot/tree/941888c3cb72d200e49c23fb6319d3251f7dd1de). The [RC8 source and example PDFs](https://github.com/andrewwer416/slide-pilot/tree/08f0cd4ae48f34a82c04b38963967420648d89f2) are public. The [maintainer files](maintenance/) document how the Function is built and tested. The PaddlePaddle notices and Apache 2.0 text are included with the JSON and in [notices](notices/). The release contains no customer library, saved access list or server credentials.

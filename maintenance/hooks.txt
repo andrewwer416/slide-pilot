@@ -1,0 +1,71 @@
+## valves
+        LIBRARY_ID: str = Field(
+            default="slide_pilot_vision",
+            description="Original package ID from --id. Keep slide_pilot_vision unless your existing library uses another ID.",
+        )
+        MATCH_PROTOCOL: Literal["llama", "vllm", "openai"] = Field(
+            default="llama",
+            description="The vision server's structured response format. Use vllm for vLLM structured outputs or openai for JSON mode.",
+        )
+        MATCH_READER: Literal["Auto", "Inkling", "Glimmer"] = Field(
+            default="Auto",
+            description="Auto recognizes Inkling, Muse and Glimmer in the vision model ID. Choose the profile only for a custom alias.",
+        )
+
+## check
+        if question.casefold() == "check reader":
+            if __user__["role"] != "admin":
+                return "Access denied. Only an approved administrator can check the reader."
+            return await _sp_check_reader(self, __request__)
+
+## gate
+        measured = (
+            level == "high" and command not in ("keywords", "search")
+            and reader.EVIDENCE_MODE == "Auto" and not reader.RENDER_URL.strip()
+            and reader.HIGH_FULL_PAGE_FIRST and not comparison
+            and (not pins or len(pins) == 1) and bool(snapshot.get("sources"))
+            and _sp_load("scope").request(question) in ("assignments", "photos", "lookup", "network")
+        )
+
+## answer
+        if measured:
+            from open_webui.utils.chat import generate_chat_completion
+            token = _SP_FOLDER.set(snapshot["folder"])
+            try:
+                check_vision_model(request, model)
+                profile = _sp_profile(reader, model)
+                timer.stage = "Checking the diagram reader"
+                problem = await asyncio.to_thread(_sp_support)
+                if problem:
+                    return warning + _SP_UNAVAILABLE
+                binding = await asyncio.to_thread(_sp_load, "webui")
+                scoped, method = binding.shortlist(
+                    allowed, candidates, pinned=bool(pins), document_tools=reader.DOCUMENT_TOOLS
+                )
+                timer.stage = "Checking diagram subjects and lines"
+
+                async def _observe(payload):
+                    if payload.get("model") != model or payload.get("stream") is not False:
+                        raise VisionFailure("The reader requested an unexpected model or streaming response.")
+                    return await generate_chat_completion(request, payload, user)
+
+                output, effort = await binding.respond(
+                    lambda row: selected_pdf(snapshot, row), scoped, question, model, _observe,
+                    asyncio.get_running_loop().time() + reader.HIGH_TIMEOUT_SECONDS,
+                    profile=profile, protocol=reader.MATCH_PROTOCOL, pinned=bool(pins),
+                )
+            except (SourceError, VisionFailure) as problem:
+                return warning + str(problem)
+            except (TimeoutError, asyncio.TimeoutError):
+                return warning + "The reader ran out of time. No matches returned."
+            except _SPAssetError:
+                return warning + _SP_UNAVAILABLE
+            except Exception as problem:
+                if isinstance(problem, _sp_load("locator").SelectionError):
+                    return warning + str(problem)
+                return warning + "The diagram read did not finish. No matches returned. An approved administrator can run Check reader and verify the vision server format."
+            finally:
+                _SP_FOLDER.reset(token)
+            elapsed = asyncio.get_running_loop().time() - timer.start
+            return (warning + output + f"\n\n<details>\n<summary>High effort · {elapsed:.1f}s</summary>"
+                    + "\n\nSlide Pilot Match RC8 · " + method + " · " + effort + "\n\n</details>")

@@ -1,0 +1,219 @@
+# Slide Pilot Match RC8. These definitions and static model resources are part
+# of the Function. No runtime installation, import path changes or external
+# reader server. Only the existing authenticated WebUI gateway sees a prompt.
+from contextvars import ContextVar as _SPContext
+from types import SimpleNamespace as _SPNamespace
+
+_SP_READING = threading.BoundedSemaphore(1)
+_SP_STARTUP = threading.RLock()
+_SP_FOLDER = _SPContext("slide_pilot_match_folder", default=None)
+_SP_UNAVAILABLE = (
+    "The local diagram reader is unavailable. No matches returned. "
+    "An approved administrator can send Check reader in this chat."
+)
+
+
+class _SPAssetError(Exception):
+    pass
+
+
+def _sp_id(valves):
+    value = valves.LIBRARY_ID.strip()
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", value):
+        raise SourceError("Set LIBRARY_ID to the original package ID used with --id.")
+    return value
+
+
+def _sp_profile(valves, model):
+    if valves.MATCH_READER == "Glimmer":
+        return "muse"
+    if valves.MATCH_READER == "Inkling":
+        return "inkling"
+    name = model.casefold()
+    return "muse" if "glimmer" in name or "muse" in name else "inkling"
+
+
+def _sp_asset(name):
+    # Fixed names and digests are supplied by the Function, never a user prompt.
+    if name not in _SP_ASSETS:
+        raise _SPAssetError("Unknown reader asset")
+    digest, length, blob = _SP_ASSETS[name]
+    if blob is None:
+        root = _SP_FOLDER.get()
+        if root is None:
+            raise _SPAssetError("Missing reader asset folder")
+        path = root / ("match-rc8-" + name)
+        try:
+            if library_stat(path).st_size != length:
+                raise _SPAssetError(name)
+            with path.open("rb") as f:
+                raw = f.read(length + 1)
+        except (OSError, SourceError):
+            raise _SPAssetError(name) from None
+    else:
+        try:
+            inflater = zlib.decompressobj()
+            raw = inflater.decompress(base64.b64decode(blob, validate=True), length + 1)
+            if not inflater.eof or inflater.unused_data or inflater.unconsumed_tail:
+                raise _SPAssetError(name)
+        except (zlib.error, ValueError):
+            raise _SPAssetError(name) from None
+    if len(raw) != length or hashlib.sha256(raw).hexdigest() != digest:
+        raise _SPAssetError(name)
+    return raw
+
+
+class _SPResource:
+    def __init__(self, name=""):
+        self.name = name
+
+    def __truediv__(self, name):
+        return _SPResource(name)
+
+    def __str__(self):
+        return self.name
+
+    def read_bytes(self):
+        return _sp_asset(self.name)
+
+    def read_text(self, encoding="utf-8"):
+        return self.read_bytes().decode(encoding)
+
+
+_SP_MODELS = _SPResource()
+
+
+class _SPPage:
+    """Only the PDF selected and digest-checked by the authenticated reader."""
+
+    def __init__(self, label, source, number):
+        self.label = label
+        self.source = source
+        self.number = number
+        self.text = ""
+
+    @property
+    def digest(self):
+        return hashlib.sha256(self.source).hexdigest()
+
+    def render(self, width=2400, rect=None):
+        return render_pdf(self.source, self.number, width, rect)
+
+
+@lru_cache(maxsize=None)
+def _sp_cached_module(name):
+    return _SP_FACTORIES[name]()
+
+
+def _sp_load(name):
+    with _SP_STARTUP:
+        return _sp_cached_module(name)
+
+
+def _sp_support():
+    """Called only for a diagram read or the explicit admin check."""
+    import sys
+    missing = []
+    if sys.version_info < (3, 10):
+        missing.append("Python 3.10 or later")
+    try:
+        import cv2
+        if not hasattr(cv2, "connectedComponentsWithStats"):
+            missing.append("OpenCV image analysis")
+    except Exception:
+        missing.append("OpenCV (cv2)")
+    try:
+        import numpy
+    except Exception:
+        missing.append("NumPy")
+    try:
+        import onnxruntime
+        if "CPUExecutionProvider" not in onnxruntime.get_available_providers():
+            missing.append("ONNX Runtime CPU provider")
+    except Exception:
+        missing.append("ONNX Runtime")
+    try:
+        import pypdfium2
+        import pypdfium2.raw
+    except Exception:
+        missing.append("PDFium (pypdfium2)")
+    try:
+        from PIL import ImageFont
+        ImageFont.load_default(size=26)
+    except Exception:
+        missing.append("Pillow with scalable fonts")
+    return ", ".join(missing)
+
+
+def _sp_local_check():
+    if not _SP_READING.acquire(blocking=False):
+        return "A diagram is being read. Try Check reader again after it finishes."
+    try:
+        missing = _sp_support()
+        if missing:
+            return "Unavailable in this WebUI runtime — " + missing + ". The original Pipe remains available."
+        if not local_renderer_check().startswith("Local PDF renderer OK"):
+            return "The local PDF renderer failed its test."
+        try:
+            for name in _SP_ASSETS:
+                _sp_asset(name)
+            _sp_load("webui")
+            _sp_load("scene.reader")
+            # Exercise each actual CPU model loader without reading any document.
+            ink = _sp_load("ink")
+            for name in ("ink.onnx", "patterns.onnx", "glyphs.onnx", "contact.onnx", "gaps.onnx"):
+                ink._session(name, 1)
+            _sp_load("second_read").engine()
+            _sp_load("scene.printmap").detector()
+        except _SPAssetError:
+            if any(t[2] is None for t in _SP_ASSETS.values()):
+                return "The compact Pipe needs its matching data files in LIBRARY_DIR. Use the single-file import if the upload limit permits."
+            return "The embedded model data did not pass verification. Reimport the original Function JSON."
+        except Exception as exc:
+            return "The bundled reader could not initialize (" + type(exc).__name__ + "). No slide data was sent."
+        return ""
+    finally:
+        _SP_READING.release()
+
+
+async def _sp_check_reader(owner, request):
+    valves = owner.valves
+    notes = []
+    ready = True
+    model = valves.HIGH_VISION_MODEL.strip() or valves.VISION_MODEL.strip()
+    profile = _sp_profile(valves, model)
+    try:
+        snapshot = await load_library(owner)
+        root = snapshot["folder"]
+        notes.append(f"Library opened · {len(snapshot['slides'])} slides")
+    except (SourceError, OSError) as exc:
+        ready = False
+        root = None
+        notes.append(str(exc) if isinstance(exc, SourceError) else "The library was unreadable.")
+    if not model:
+        ready = False
+        notes.append("Set VISION_MODEL or HIGH_VISION_MODEL to an approved vision model.")
+    else:
+        try:
+            check_vision_model(request, model)
+            name = "Glimmer" if profile == "muse" else "Inkling"
+            notes.append(f"Registered vision model · {name} profile · {valves.MATCH_PROTOCOL} format")
+        except (AttributeError, VisionFailure) as exc:
+            ready = False
+            notes.append(str(exc) if isinstance(exc, VisionFailure) else "Could not confirm the model registration.")
+    if valves.EVIDENCE_MODE != "Auto" or not valves.HIGH_FULL_PAGE_FIRST or valves.RENDER_URL.strip():
+        ready = False
+        notes.append("Choose Auto evidence, keep full-page reading enabled and leave RENDER_URL blank.")
+    token = _SP_FOLDER.set(root)
+    try:
+        issue = await asyncio.to_thread(_sp_local_check)
+    finally:
+        _SP_FOLDER.reset(token)
+    if issue:
+        ready = False
+        notes.append(issue)
+    else:
+        notes.append("Local PDF rendering and all seven CPU model files passed.")
+    notes.append("No inference request was sent. Try a High diagram question to test your gateway.")
+    title = "Slide Pilot Match RC8 · " + ("Ready" if ready else "Check setup")
+    return "**" + title + "**\n\n" + "\n".join("- " + line for line in notes)
