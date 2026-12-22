@@ -19,7 +19,7 @@ def overview(session, image, question):
         'Use JSON such as {"kind":"diagram","subjects":["a name","a label"]}.\nQuestion: '
         + question
     )
-    text = session.ask([image], prompt, SUBJECTS, 550, "subjects_inventory")
+    text = session.ask([image], prompt, SUBJECTS, "subjects_inventory")
     try:
         data = json.loads(text)
         kind = data["kind"]

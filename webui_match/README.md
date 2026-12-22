@@ -17,13 +17,18 @@ The folder reader opens one PDF at a time. It verifies each needed file in 1 MiB
 - **Check library** checks the referenced PDFs. If the live test passes but a slide fails, try its exact name and slide number. An error now distinguishes selection, PDF preparation, model calls, unfinished replies and local analysis. Save the short error, with private names omitted.
 - **Check vision settings** shows the requested diagram budget and saved model limits. For HTTP 401 or 403 check the registered model connection and account permissions.
 
-### Completion limits
-
-Leave `VISION_MAX_TOKENS=0` for automatic diagram limits. Match starts vLLM and JSON mode at 2,048 completion tokens, including reasoning. With llama.cpp the initial limit depends on the observation grammar. If a response ends with `finish_reason=length`, Match discards the entire response and retries just that observation with up to 8,192 tokens. It keeps the larger allowance for the remaining observations in that question. A second cutoff ends the read. A positive `VISION_MAX_TOKENS` caps both requests, so a low saved value can leave no room for a retry. The next question starts fresh.
-
-On vLLM, Match requests `reasoning_effort=low` for [Glimmer 1.5](https://dev.meta.ai/docs/muse-glimmer/settings) and `minimal` for [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini). The ordinary High setting is independent. If a custom model ID shows the wrong profile in **Check reader**, correct `MATCH_READER`. For a persistent limit error, compare the requested and reported counts, when available. Check saved model settings and the server's context length. Glimmer 1.5 needs room for reasoning even on short questions. Its vLLM reasoning parser is `muse`.
-
 The model profile and server format are independent. Use `vllm` for vLLM structured outputs, `llama` for llama.cpp grammar, and `openai` for JSON object mode. The default `auto` starts with vLLM. A format-specific HTTP 400 or 422 can switch the current read once to JSON mode. It keeps the same model, user and permitted images. Explicit protocols stay fixed. The adapter does not retry authentication failures, timeouts or throttling. Existing saved Valve values take precedence over defaults.
+
+### Reasoning and completion limits
+
+The administrator's **Valves** control every High observation. The chat's effort selector still chooses Low, Medium or High. The model profile controls the reader and the server format controls the request syntax. Neither changes the requested effort or token limit.
+
+- `HIGH_REASONING_EFFORT` defaults to `xhigh`. [Glimmer 1.5](https://dev.meta.ai/docs/muse-glimmer/settings) supports `low`, `medium`, `high` and `xhigh`. [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) also accepts `minimal`. Choose `Open WebUI` to omit the effort field. A rejected effort produces a diagnostic. The reader never silently lowers it.
+- `VISION_MAX_TOKENS` sets `max_tokens` directly. A new folder Pipe requests `32768` tokens, including reasoning. A saved `0` keeps the Open WebUI or server default and disables the optional budget retry. The Function leaves sampling temperature and seed to the deployment.
+- `MATCH_INITIAL_TOKENS` defaults to `0`, so the first request uses the full limit. To try a lower first limit, set it to a positive number below `VISION_MAX_TOKENS`. For example, with `8192` and a maximum of `32768`, Match starts at 8,192. On `finish_reason=length` it discards the incomplete response, repeats only the interrupted observation at 32,768 and keeps that budget for the rest of the question. It never retries a second cutoff or uses partial replies as evidence.
+- `HIGH_TIMEOUT_SECONDS` sets the overall High reading deadline. Increasing the token ceiling can increase time spent on each call. The provider or proxy may enforce a shorter timeout.
+
+Save the valves, then send **Check reader live**. Look for **Vision test passed** and the requested values. The expanded answer details show the settings requested for that question, including a retry if one happened. **Check reader** and **Check vision settings** can flag a saved Open WebUI `max_completion_tokens` value that may replace the requested `max_tokens`. The Function cannot verify the final server configuration. If a custom model ID selects the wrong profile, correct `MATCH_READER`.
 
 ## Source and maintenance
 

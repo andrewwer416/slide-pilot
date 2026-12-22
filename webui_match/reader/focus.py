@@ -51,7 +51,7 @@ def opposite_examples(session, image, question, lines, rounds=2):
         )
         grammar = r'''"{\"type\":" word ",\"example\":" word ",\"target\":" word ",\"oneTarget\":" word "}"
 word ::= "\"" [^"\\\n\r]{1,60} "\""'''
-        txt = session.ask([sheet], prompt, grammar, 145, "role_examples")
+        txt = session.ask([sheet], prompt, grammar, "role_examples")
         try:
             v = json.loads(txt)
         except ValueError:

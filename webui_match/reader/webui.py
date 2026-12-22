@@ -24,7 +24,7 @@ class _Client:
         self.stopped = stopped
 
     def ask(self, payload, grammar, stage):
-        remaining = min(210, self.deadline - self.loop.time())
+        remaining = self.deadline - self.loop.time()
         if remaining <= 0 or self.stopped.is_set():
             raise TimeoutError("Diagram read canceled")
         future = asyncio.run_coroutine_threadsafe(

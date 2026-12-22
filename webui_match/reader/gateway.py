@@ -33,38 +33,35 @@ class _Truncated(ReaderError):
         super().__init__(", ".join(counts))
 
 
-# The small per-observation numbers describe the structured answer alone.
-# Reasoning models count their preceding reasoning against the same budget.
-_INITIAL = 2048
-_EXPANDED = 8192
+class Settings:
+    """A snapshot of the host's generation options, shared by checks and reads."""
 
-
-def _effort(profile):
-    return "low" if profile == "muse" else "minimal"
-
-
-def _limits(max_tokens):
-    ceiling = min(max_tokens or _EXPANDED, _EXPANDED)
-    return min(_INITIAL, ceiling), ceiling
-
-
-def policy(profile, protocol, max_tokens):
-    """Report the same ceilings used for the live probe and diagram reads."""
-    first, ceiling = _limits(max_tokens)
-    if protocol == "llama":
-        return (
-            f"Diagram requests · llama.cpp grammar limits · up to {ceiling} "
-            "completion tokens including one larger retry when possible"
+    def __init__(self, options, initial):
+        self.effort = options.get("reasoning_effort")
+        self.maximum = options.get("max_tokens")
+        self.first = (
+            initial if self.maximum and 0 < initial < self.maximum else self.maximum
         )
-    effort = ""
-    if protocol in ("vllm", "auto"):
-        effort = f" · vLLM reasoning_effort={_effort(profile)}"
-    retry = (
-        f" · one retry up to {ceiling} on truncation"
-        if first < ceiling
-        else " · no room for a larger retry"
-    )
-    return f"Diagram requests · {first} completion tokens{retry}{effort}"
+
+    def describe(self, expanded=False):
+        effort = self.effort or "Open WebUI"
+        limit = self.first or "Open WebUI"
+        text = f"Requested reasoning_effort={effort} · max_tokens={limit}"
+        if self.first != self.maximum:
+            label = "retried at" if expanded else "one retry available at"
+            text += f" · {label} max_tokens={self.maximum}"
+        return text
+
+    def apply(self, payload, protocol, expanded):
+        if self.effort:
+            if protocol == "llama":
+                payload["chat_template_kwargs"] = {"reasoning_effort": self.effort}
+            else:
+                payload["reasoning_effort"] = self.effort
+        limit = self.maximum if expanded else self.first
+        if limit:
+            payload["max_tokens"] = limit
+        return limit
 
 
 def _request(base, profile, protocol, grammar, stage):
@@ -72,11 +69,12 @@ def _request(base, profile, protocol, grammar, stage):
     # Each attempt gets fresh containers, sharing only immutable image strings.
     import copy
 
-    payload = copy.deepcopy(base)
+    payload = {
+        key: copy.deepcopy(base[key])
+        for key in ("model", "messages", "stream")
+        if key in base
+    }
     if protocol == "llama":
-        payload["chat_template_kwargs"] = {
-            "reasoning_effort": 0.0 if profile == "inkling" else "low"
-        }
         first, *more = grammar.splitlines()
         if profile == "inkling":
             first = "<|message_model|> <|content_text|> " + first + " <|end_message|>"
@@ -112,7 +110,7 @@ def _provider_error(status, detail, failure):
         if re.search(r"\breasoning_effort\b", text):
             raise ReaderError(
                 f"HTTP {status}. The server rejected the diagram reasoning setting. "
-                "Use Check reader to verify the model profile and MATCH_PROTOCOL."
+                "Check HIGH_REASONING_EFFORT and MATCH_PROTOCOL. Choose Open WebUI to use the server effort."
             )
         if re.search(
             r"\b(structured_outputs?|response_format|grammar|gbnf|xgrammar|chat_template_kwargs)\b",
@@ -235,7 +233,7 @@ def _validate(text, stage):
 
 
 class Gateway:
-    def __init__(self, model, profile, protocol, generate, failure, *, max_tokens=0):
+    def __init__(self, model, profile, protocol, generate, failure, *, settings):
         self.model, self.profile = model, profile
         self.automatic = protocol == "auto"
         self.protocol = "vllm" if self.automatic else protocol
@@ -243,24 +241,8 @@ class Gateway:
         self.failure = failure
         self.calls = 0
         self.stage = "setup"
-        self.first, self.ceiling = _limits(max_tokens)
+        self.settings = settings
         self.expanded = False
-
-    def _configure(self, payload):
-        # llama.cpp applies the grammar at the start of the response. Keep
-        # its tested requests unchanged unless capped or recovering a cutoff.
-        limit = self.ceiling if self.expanded else self.first
-        if self.protocol == "llama" and not self.expanded:
-            limit = min(payload.get("max_tokens", self.first), self.ceiling)
-        if self.protocol == "vllm":
-            # Use the canonical field. WebUI can otherwise inject a saved
-            # max_completion_tokens default that replaces our max_tokens.
-            payload.pop("max_tokens", None)
-            payload["max_completion_tokens"] = limit
-            payload["reasoning_effort"] = _effort(self.profile)
-        else:
-            payload["max_tokens"] = limit
-        return limit
 
     async def _complete(self, payload):
         self.calls += 1
@@ -281,24 +263,23 @@ class Gateway:
         self.stage = stage
         while True:
             payload = _request(base, self.profile, self.protocol, grammar, stage)
-            limit = self._configure(payload)
+            limit = self.settings.apply(payload, self.protocol, self.expanded)
             try:
                 text = await self._complete(payload)
             except _Truncated as exc:
                 # One increase for this question. Repeat just this observation,
                 # then retain the larger allowance for subsequent observations.
-                if not self.expanded and limit < self.ceiling:
+                if not self.expanded and limit != self.settings.maximum:
                     self.expanded = True
                     continue
                 counts = f", {exc}" if str(exc) else ""
-                hint = (
-                    "Set VISION_MAX_TOKENS to 0 for automatic diagram limits."
-                    if self.ceiling < _EXPANDED
-                    else "An administrator can send Check vision settings to review model limits and reasoning overrides."
+                requested = (
+                    f"requested {limit}" if limit else "Open WebUI or server default"
                 )
                 raise ReaderError(
-                    f"The vision model reached its token limit (requested {limit}{counts}). "
-                    f"The incomplete answer was discarded. {hint}"
+                    f"The vision model reached its token limit ({requested}{counts}). "
+                    "The incomplete answer was discarded. Check VISION_MAX_TOKENS "
+                    "and saved Open WebUI limits with Check vision settings."
                 ) from None
             except _FormatRejected as exc:
                 # One format retry across this entire question, to the same
@@ -322,7 +303,7 @@ class Gateway:
         prompt = 'Is the solid image red or blue? Reply only with JSON containing a single "color" field, lowercase.'
         grammar = r'''"{\"color\":\"" ("red" | "blue") "\"}"'''
         answer = await self.observe(
-            observation([example], self.model, prompt, 256), grammar, "probe"
+            observation([example], self.model, prompt), grammar, "probe"
         )
         if json.loads(answer)["color"] != "blue":
             raise ReaderError(

@@ -167,9 +167,10 @@ def _sp_local_check():
         _SP_READING.release()
 
 
-def _sp_settings(valves, model):
-    return _sp_load("gateway").policy(
-        _sp_profile(valves, model), valves.MATCH_PROTOCOL, valves.VISION_MAX_TOKENS
+def _sp_settings(valves):
+    return _sp_load("gateway").Settings(
+        vision_options(valves.HIGH_REASONING_EFFORT, valves.VISION_MAX_TOKENS),
+        valves.MATCH_INITIAL_TOKENS,
     )
 
 
@@ -199,7 +200,11 @@ async def _sp_check_reader(owner, request, identity, *, live):
             notes.append(
                 f"Registered vision model · {name} profile · {valves.MATCH_PROTOCOL} format"
             )
-            notes.append(_sp_settings(valves, model))
+            notes.append(_sp_settings(valves).describe())
+            try:
+                notes.extend(await saved_vision_notes(model))
+            except Exception:
+                notes.append("Could not verify saved Open WebUI model defaults.")
         except (AttributeError, VisionFailure) as exc:
             ready = False
             notes.append(
@@ -236,9 +241,7 @@ async def _sp_check_reader(owner, request, identity, *, live):
             return "Access denied."
         gateway = _sp_gateway(request, user, model, profile, valves)
         try:
-            await asyncio.wait_for(
-                gateway.probe(), timeout=min(60, valves.HIGH_TIMEOUT_SECONDS)
-            )
+            await asyncio.wait_for(gateway.probe(), timeout=valves.HIGH_TIMEOUT_SECONDS)
         except (TimeoutError, asyncio.TimeoutError):
             status = "Vision test timed out"
         except _sp_load("gateway").ReaderError as exc:
@@ -249,6 +252,8 @@ async def _sp_check_reader(owner, request, identity, *, live):
             notes.append(
                 "The model identified the generated image and returned the expected structured answer."
             )
+        if gateway.expanded:
+            notes.append(gateway.settings.describe(expanded=True))
         notes.append(
             f"Gateway format · {gateway.protocol} · requests {gateway.calls}. No slide or chat history was sent."
         )
@@ -272,7 +277,7 @@ def _sp_gateway(request, user, model, profile, valves):
         valves.MATCH_PROTOCOL,
         generate,
         provider_failure,
-        max_tokens=valves.VISION_MAX_TOKENS,
+        settings=_sp_settings(valves),
     )
 
 
@@ -382,7 +387,8 @@ async def _sp_read(
         + method
         + " · "
         + effort
-        + (" · 1 token limit retry" if gateway.expanded else "")
+        + " · "
+        + gateway.settings.describe(gateway.expanded)
         + "\n\n</details>"
     )
 

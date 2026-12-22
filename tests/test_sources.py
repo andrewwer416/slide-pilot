@@ -1225,6 +1225,10 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Resolved at intermediate size", result)
         self.assertIn("Retrying the same whole page at up to 3200px", result)
         self.assertNotIn("SECRET", result)
+        # A page-size retry must preserve the new folder default. A saved
+        # zero on the following turn must delegate the budget again.
+        self.assertEqual(self.reader.valves.VISION_MAX_TOKENS, 32768)
+        self.reader.valves.VISION_MAX_TOKENS = 0
         self.assertIn("Full size works", await self.ask())
         self.assertEqual(self.reader.valves.VISION_MAX_IMAGE_EDGE, 4800)
         self.assertEqual(self.provider.await_count, 7)
@@ -1234,7 +1238,10 @@ class SourceReading(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(im.size, (edge, edge // 2))
             payload = self.provider.await_args_list[turn].args[1]
             self.assertEqual(payload["reasoning_effort"], "xhigh")
-            self.assertNotIn("max_tokens", payload)
+            if turn <= 3:
+                self.assertEqual(payload.get("max_tokens"), 32768)
+            else:
+                self.assertNotIn("max_tokens", payload)
 
     async def test_rejected_large_page_leaves_a_read_for_a_partial_match(self):
         self.folder()

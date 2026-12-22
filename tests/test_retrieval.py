@@ -277,6 +277,8 @@ class Reranking(unittest.IsolatedAsyncioTestCase):
         }
 
     async def test_model_calls_all_six_tools_and_selects_across_files(self):
+        self.model.valves.HIGH_REASONING_EFFORT = "xhigh"
+        self.model.valves.VISION_MAX_TOKENS = 49152
         for row in self.rows[20:]:
             row["deck"] = "B.pdf"
         self.planner.side_effect = [
@@ -301,7 +303,10 @@ class Reranking(unittest.IsolatedAsyncioTestCase):
             {t["function"]["name"] for t in requests[0]["tools"]},
             set(pipe.DOCUMENT_TOOLS),
         )
-        self.assertTrue(all(p["reasoning_effort"] == "low" for p in requests))
+        self.assertTrue(all(p["reasoning_effort"] == "xhigh" for p in requests))
+        self.assertTrue(all(p["max_tokens"] == 49152 for p in requests))
+        self.assertEqual(self.read.await_args.kwargs["effort"], "xhigh")
+        self.assertEqual(self.read.await_args.kwargs["max_tokens"], 49152)
         for name in pipe.DOCUMENT_TOOLS.keys() - {"find_connections"}:
             self.assertIn(name, result)
         self.assertNotIn("SECRET", str(requests) + result)
@@ -398,6 +403,24 @@ class Reranking(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[S1] A.pptx", result)
         self.assertIn("[S2] B.pdf", result)
         self.assertNotIn("[S3]", result)
+
+    async def test_planner_respects_turn_level_and_inherited_defaults(self):
+        self.model.valves.DOCUMENT_TOOLS = "Always"
+        self.model.valves.HIGH_REASONING_EFFORT = "Open WebUI"
+        self.model.valves.VISION_MAX_TOKENS = 0
+        for level, expected in (("Low", "low"), ("Medium", "medium"), ("High", None)):
+            self.planner.reset_mock()
+            self.planner.return_value = self.action(
+                "read_presentation_document", refs=[25]
+            )
+            await self.ask(f"{level}: Describe the route")
+            self.assertTrue(self.planner.await_count)
+            payload = self.planner.await_args.args[1]
+            self.assertNotIn("max_tokens", payload)
+            if expected is None:
+                self.assertNotIn("reasoning_effort", payload)
+            else:
+                self.assertEqual(payload["reasoning_effort"], expected)
 
     async def test_timeout_cancels_planning_and_off_disables_it(self):
         pending = asyncio.Event()

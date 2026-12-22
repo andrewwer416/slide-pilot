@@ -38,7 +38,6 @@ word ::= "\"" [a-zA-Z?] [^"\\\n\r]{0,58} "\""
         [board(images, 368, 261)],
         prompt,
         grammar,
-        100 + 18 * len(images),
         "photographs",
     )
     try:
@@ -115,9 +114,7 @@ word ::= "\"" [a-zA-Z?] [^"\\\n\r]{0,69} "\""
         "Use a short descriptive phrase of at most eight words. Skip serial numbers and background. "
         'Return one phrase per tile in ID order as JSON, e.g. {"1":"description","2":"description"}.'
     )
-    txt = session.ask(
-        [board(images, 527, 359, 2)], prompt, grammar, 75 + 26 * len(images), "subjects"
-    )
+    txt = session.ask([board(images, 527, 359, 2)], prompt, grammar, "subjects")
     try:
         data = json.loads(txt)
         return [data[str(i + 1)].strip() for i in range(len(images))]

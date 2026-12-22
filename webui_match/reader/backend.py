@@ -9,7 +9,7 @@ array ::= "[" (name ("," name){0,22})? "]"
 name ::= "\"" [^"\\\n\r]{1,65} "\""'''
 
 
-def observation(images, model, prompt, tokens):
+def observation(images, model, prompt):
     """Use the same visual request for checks and for real observations."""
     parts = []
     for im in images:
@@ -31,9 +31,6 @@ def observation(images, model, prompt, tokens):
     ]
     return dict(
         model=model,
-        temperature=0,
-        seed=229,
-        max_tokens=tokens,
         messages=messages,
         stream=False,
     )
@@ -48,7 +45,7 @@ class Session:
         self.calls = []
         self.client = client
 
-    def ask(self, images, prompt, grammar, tokens, stage):
+    def ask(self, images, prompt, grammar, stage):
         if len(self.calls) >= 32:
             from .gateway import ReaderError
 
@@ -56,9 +53,7 @@ class Session:
                 "The observation limit was reached. Specify one slide or one subject."
             )
         self.calls.append(stage)
-        return self.client.ask(
-            observation(images, self.model, prompt, tokens), grammar, stage
-        )
+        return self.client.ask(observation(images, self.model, prompt), grammar, stage)
 
 
 def collect(session, overview, question):
@@ -67,7 +62,7 @@ def collect(session, overview, question):
         + question
         + "\nUnordered OCR suggestions, possibly incomplete: []"
     )
-    text = session.ask([overview], prompt, ROLES, 390, "inventory")
+    text = session.ask([overview], prompt, ROLES, "inventory")
     try:
         data = json.loads(text)
         if not all(isinstance(data[k], list) for k in ("items", "destinations")):

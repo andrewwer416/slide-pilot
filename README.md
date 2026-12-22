@@ -38,7 +38,16 @@ sh package.sh --code-only --folder --id slide_pilot_vision --name "Slide Pilot V
 
 For a large library, the diagram reader selects one slide using the index and small previews. Only that slide receives full diagram analysis. A named slide skips previews. The reader verifies PDFs in chunks and reads the selected page from disk. If you saw the old 256 MiB error, update the Pipe using the command above. You can keep the existing PDFs intact.
 
-If the vision model hit a token limit, use the same code-only update and leave `VISION_MAX_TOKENS=0` for automatic limits. On vLLM, Match requests 2,048 tokens for reasoning and the answer. It can retry a truncated observation once with 8,192. The Glimmer 1.5 profile requests `low` reasoning and Inkling 2 Mini requests `minimal`. **Check reader** reports the active settings. [Diagram troubleshooting](webui_match/README.md#checks-and-troubleshooting) covers saved limits and server settings.
+**Adjust reasoning and tokens in Admin Panel → Functions → your Pipe → Valves.** Saved values survive an upgrade. The following defaults apply to a new folder installation.
+
+| Valve | Default | What it controls |
+|---|---|---|
+| `HIGH_REASONING_EFFORT` | `xhigh` | Reasoning requested for High, including planning, slide selection, diagram observations and the live check. Choose `Open WebUI` to inherit the model's setting. |
+| `VISION_MAX_TOKENS` | `32768` | Completion budget per call, including reasoning. Set `0` to leave `max_tokens` to Open WebUI or the server. |
+| `MATCH_INITIAL_TOKENS` | `0` | Start at the full budget. An optional smaller positive value allows one retry at the full budget after truncation. |
+| `HIGH_TIMEOUT_SECONDS` | `900` | Time available for a High read, including tool calls and retries. |
+
+For Glimmer 1.5 on vLLM, use `MATCH_PROTOCOL=vllm`. If an earlier build saved `VISION_MAX_TOKENS=0`, set it to `32768` to request that limit explicitly. Choose a value that fits the deployment's context window alongside the prompt and images. A limit is a ceiling. The model can stop sooner. After saving, **Check reader live** and the expanded High diagram answer show the requested settings. [Diagram troubleshooting](webui_match/README.md#reasoning-and-completion-limits) covers Open WebUI overrides and retries.
 
 The code-only build runs offline. It leaves PDFs, indexes and embeddings unchanged. You can skip `webui_library.py` for this update. No additional clone, separate Function, wheel, or WebUI container upgrade is required on a compatible host. If the local check lists missing dependencies, the WebUI runtime needs those libraries for Match. Nothing is installed automatically.
 
@@ -173,7 +182,7 @@ PDFium draws the region directly from the page, preserving vector detail and avo
 
 ### How High decides whether to zoom
 
-High defaults to a full page first. As an approved administrator send `Check vision settings` to verify the saved value. Existing deployments keep their stored page order, byte and time limits. Those compatibility settings are hidden in the current form. A missing visual summary does not block an otherwise valid detail request.
+High defaults to a full page first. As an approved administrator send `Check vision settings` to verify the saved value. Existing deployments keep their stored page order, byte and time limits. Folder installations expose the High timeout in Valves. A missing visual summary does not block an otherwise valid detail request.
 
 - **Full page first** shows the actual dimensions and encoded image size sent to Open WebUI. High starts at `VISION_MAX_IMAGE_EDGE` and applies the image budget before the request.
 - **Tool** entries name individual requests. In Auto, High can inspect text, regions, subjects, paths and strokes. A measured photo layout or certified PowerPoint attachment adds literal label zoom and any available object or endpoint details. A proposed path alone leaves the ordinary tool list intact.
@@ -194,7 +203,7 @@ A question about one part of a slide can use all its passes there. When a slide-
 
 ### When a larger whole page is rejected
 
-Keep `VISION_MAX_IMAGE_EDGE=4800` for the full resolution range. This shared Valve applies to every PDF render, including the first read, overviews, close-ups and High retries. It controls the maximum long edge of each individual image. Reduce it only for a known provider limit. `VISION_MAX_TOKENS` controls output tokens separately. With `0`, ordinary reads omit that parameter and Match uses its automatic diagram limits.
+Keep `VISION_MAX_IMAGE_EDGE=4800` for the full resolution range. This shared Valve applies to every PDF render, including the first read, overviews, close-ups and High retries. It controls the maximum long edge of each individual image. Reduce it only for a known provider limit. `VISION_MAX_TOKENS` controls output tokens separately. With `0`, the Pipe omits the token limit for both ordinary reads and Match.
 
 The Pipe measures the combined base64 image data before the High full-page first read and each PDF detail pass, including retries. `HIGH_DETAIL_IMAGE_MIB` defaults to 4 MiB. Text, JSON, text-first initial calls, comparisons and Low or Medium calls are outside this budget. The provider can also enforce other limits. Legacy saved byte limits continue to apply.
 
@@ -279,7 +288,7 @@ The Function includes the following read-only tools, their argument schemas and 
 
 In **Admin Panel → Functions → Slide Pilot → Valves**, `DOCUMENT_TOOLS` defaults to **Auto**. It starts tool selection for two named files, recognizable comparison or document questions, and empty searches. High also offers planning for a connection question with multiple candidates and indexed paths in scope. A graph on an unrelated page alone does not trigger planning. An ordinary lookup can go straight to the reader. If the first High read signals missing or partial evidence and there are alternatives to search, the model can look again, excluding that page. When there is only one ranked alternative left in the entire scope, High can read it directly. Choose **Always** to offer tools before every unpinned question, or **Off** for ranked reading alone. Pins, inventory and the `Search:` and `Keywords:` diagnostics bypass planning.
 
-The configured vision model chooses document retrieval tools in a separate low-effort, text-only conversation. Each question allows one planning session of up to six tool calls in 30 seconds. Initial planning adds time before vision. Recovery shares the remaining High budget. If the first native tool request is rejected or returns no calls, the Pipe can request JSON actions with the same validation. Failed planning keeps the ranked results. The timer shows progress and the expanded effort summary records tool names. The model decides which tools it needs.
+The configured vision model chooses document retrieval tools in a separate text-only conversation at the selected effort. Planning allows up to six tool calls. Planning, recovery and visual reads share the reading deadline. If the first native tool request is rejected or returns no calls, the Pipe can request JSON actions with the same validation. Failed planning keeps the ranked results. The timer shows progress and the expanded effort summary records tool names. The model decides which tools it needs.
 
 The **page tools** run during single-page High reading, including on pins and with document planning turned off. Each action shares `HIGH_DETAIL_RETRIES` with ordinary detail crops and automatic checks. The default allows two additional reads per page. Zero disables these tools and detail review. The reader can answer immediately. A tool result can lead to a different tool, with at most 24 prior path records and 24 subject locations retained on that page. If the provider explicitly rejects native tools, the same schemas are available through validated JSON. Invalid and duplicate requests consume a pass without running the tool. A rejected sheet can be resized once. All reads share the High deadline.
 
@@ -319,7 +328,7 @@ Tested on Open WebUI v0.13.4-slim using simulated upstream model responses. Othe
 
 ## Vision settings and troubleshooting
 
-- `VISION_MODEL` selects the default deployment. Low and Medium request `reasoning_effort=low` and `medium`. High requests `xhigh` by default and can use a separate `HIGH_VISION_MODEL`. If your provider only accepts `high`, set `HIGH_REASONING_EFFORT` to `high`.
+- `VISION_MODEL` selects the default deployment. Low and Medium request `reasoning_effort=low` and `medium`. High uses `HIGH_REASONING_EFFORT` and can use a separate `HIGH_VISION_MODEL`. Select an effort the provider supports or choose `Open WebUI` to leave it unset.
 - `HIGH_MAX_SLIDES` accepts 1 through 5 and defaults to 3. `HIGH_TIMEOUT_SECONDS` defaults to 900, shared across candidates. An intervening proxy or the provider can end the request sooner.
 - Open WebUI may retain older saved values. `Check vision settings` reports ordinary and diagram limits and conflicting model settings to approved administrators without printing prompts or credentials. A response with `finish_reason=length` indicates truncation. A response with `finish_reason=stop` and no final answer can also indicate a chat template or reasoning parser issue.
 - If search succeeds but the diagram remains unclear, try the same question on a pinned slide. To check a 2,400-pixel view of the source, use the packaging image to render a PNG beside the data package. Inspect it locally or in another approved vision chat.

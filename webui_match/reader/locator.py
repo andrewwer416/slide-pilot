@@ -47,7 +47,7 @@ number ::= """
         'Return only JSON, for example {"view":0}.\nQuestion: ' + question
     )
     with contact(pages, preview) as sheet:
-        raw = session.ask([sheet], prompt, grammar, 30, "select")
+        raw = session.ask([sheet], prompt, grammar, "select")
     try:
         number = json.loads(raw)["view"]
         if type(number) is int and 0 <= number <= len(pages):

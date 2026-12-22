@@ -78,7 +78,7 @@ word ::= "\"" [^"\\\n\r]{1,60} "\""
         "Read only the centered label on each crop. The white number on dark blue is the ID. Use ? for no text. "
         'Return a JSON object in numeric order, e.g. {"1":"caption","2":"another caption"}.'
     )
-    txt = session.ask([board(images)], prompt, grammar, 150 + n * 24, "transcribe")
+    txt = session.ask([board(images)], prompt, grammar, "transcribe")
     try:
         data = json.loads(txt)
         return [data[str(i + 1)].strip() for i in range(n)]
@@ -111,7 +111,7 @@ def choose_group(session, overview, question, groups):
         + "\nGroup B: "
         + json.dumps(groups[1], ensure_ascii=False)
     )
-    return session.ask([overview], prompt, '"A" | "B" | "?"', 16, "direction")
+    return session.ask([overview], prompt, '"A" | "B" | "?"', "direction")
 
 
 def describe_groups(session, overview, question, groups):
@@ -129,7 +129,7 @@ def describe_groups(session, overview, question, groups):
     )
     grammar = r'''"{\"listEach\":" phrase ",\"assignTo\":" phrase ",\"A\":" phrase ",\"B\":" phrase ",\"listGroup\":\"" [AB?] "\"}"
 phrase ::= "\"" [a-zA-Z] [^"\\\n\r]{0,58} "\""'''
-    txt = session.ask([overview], prompt, grammar, 160, "describe")
+    txt = session.ask([overview], prompt, grammar, "describe")
     try:
         return json.loads(txt)
     except ValueError:

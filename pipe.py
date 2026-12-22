@@ -687,11 +687,14 @@ async def vision_settings(request, valves):
     lines = [
         "Slide Pilot" + (" " + version[1] if version else ""),
         f"VISION_MAX_TOKENS={valves.VISION_MAX_TOKENS}"
-        + (" (omitted for ordinary reads)" if not valves.VISION_MAX_TOKENS else ""),
+        + (
+            " (omitted, Open WebUI or server default)"
+            if not valves.VISION_MAX_TOKENS
+            else ""
+        ),
         f"VISION_MAX_IMAGE_EDGE={valves.VISION_MAX_IMAGE_EDGE}px",
         f"HIGH_DETAIL_IMAGE_MIB={valves.HIGH_DETAIL_IMAGE_MIB:g}",
-        f"HIGH_REASONING_EFFORT={valves.HIGH_REASONING_EFFORT}"
-        + (" (ordinary High reads)" if MATCH is not None else ""),
+        f"HIGH_REASONING_EFFORT={valves.HIGH_REASONING_EFFORT}",
         f"HIGH_TIMEOUT_SECONDS={valves.HIGH_TIMEOUT_SECONDS}",
         f"HIGH_MAX_SLIDES={valves.HIGH_MAX_SLIDES}",
         f"HIGH_FULL_PAGE_FIRST={valves.HIGH_FULL_PAGE_FIRST}",
@@ -712,16 +715,10 @@ async def vision_settings(request, valves):
     if not model:
         return "\n\n".join(lines + ["Set VISION_MODEL in the Function Valves."])
     if MATCH is not None:
-        lines.append(MATCH.settings(valves, model))
+        lines.append(MATCH.settings(valves).describe())
     try:
         check_vision_model(request, model)
-        # The public model list can omit params. Read the same saved record
-        # as the Open WebUI OpenAI router, only for the configured model.
-        from open_webui.models.models import Models
-
-        saved = await Models.get_model_by_id(model)
-        params = saved.params.model_dump() if saved else {}
-        params.update(params.pop("custom_params", None) or {})
+        lines.extend(await saved_vision_notes(model))
     except VisionFailure as exc:
         message = str(exc)
         if valves.HIGH_VISION_MODEL.strip():
@@ -730,6 +727,23 @@ async def vision_settings(request, valves):
     except Exception:
         return "\n\n".join(lines + ["Could not read saved vision model settings."])
 
+    lines.append(
+        "No model call made. Gateway limits and the final forwarded request are unknown."
+    )
+    return "\n\n".join(lines)
+
+
+async def saved_vision_notes(model):
+    """Report saved defaults to an approved administrator, without raw values."""
+    # The public model list can omit params. Read the same saved record
+    # as the Open WebUI OpenAI router, only for the configured model.
+    from open_webui.models.models import Models
+
+    saved = await Models.get_model_by_id(model)
+    params = saved.params.model_dump() if saved else {}
+    params.update(params.pop("custom_params", None) or {})
+
+    lines = []
     # Restrict the report to counts and known setting names. Never include
     # prompts, stop strings, arbitrary custom fields or any model identifiers.
     limits = []
@@ -758,10 +772,25 @@ async def vision_settings(request, valves):
     ]
     if flags:
         lines.append("Other saved settings to check — " + ", ".join(flags))
-    lines.append(
-        "No model call made. Gateway limits and the final forwarded request are unknown."
-    )
-    return "\n\n".join(lines)
+    return lines
+
+
+def vision_options(effort, max_tokens):
+    """Use the selected effort and admin budget, leaving inherited fields absent."""
+    options = {}
+    if effort != "Open WebUI":
+        options["reasoning_effort"] = effort
+    if max_tokens:
+        options["max_tokens"] = max_tokens
+    return options
+
+
+def reasoning_effort(valves, level):
+    return valves.HIGH_REASONING_EFFORT if level == "high" else level
+
+
+def read_timeout(valves, level):
+    return {"low": 30, "medium": 180, "high": valves.HIGH_TIMEOUT_SECONDS}[level]
 
 
 async def read_slides(
@@ -783,14 +812,12 @@ async def read_slides(
         "model": model,
         "messages": [{"role": "user", "content": parts}],
         "stream": False,
-        "reasoning_effort": effort,
+        **vision_options(effort, max_tokens),
     }
     if render_count:
         payload.update(tools=[RENDER_TOOL], tool_choice="auto")
     elif page_functions:
         payload.update(tools=page_functions, tool_choice="auto")
-    if max_tokens:
-        payload["max_tokens"] = max_tokens
     requested_limit = payload.get("max_tokens")
     try:
         response = await asyncio.wait_for(
@@ -1496,12 +1523,14 @@ def document_calls(message, native):
 
 
 async def plan_documents(
-    request, user, model, question, tools, candidates, timer, trace
+    request, user, valves, level, question, tools, candidates, timer, trace
 ):
     """Run a bounded model-selected tool loop, separate from the image request."""
     from open_webui.utils.chat import generate_chat_completion
 
+    model = valves.VISION_MODEL.strip()
     check_vision_model(request, model)
+    options = vision_options(reasoning_effort(valves, level), valves.VISION_MAX_TOKENS)
     functions = [
         {
             "name": name,
@@ -1526,9 +1555,7 @@ async def plan_documents(
     ids = set()
     timer.stage = "Selecting evidence"
     while len(used) < 6:
-        payload = dict(
-            model=model, stream=False, reasoning_effort="low", messages=list(messages)
-        )
+        payload = dict(model=model, stream=False, messages=list(messages), **options)
         if native:
             payload.update(
                 tools=[{"type": "function", "function": f} for f in functions],
@@ -1647,21 +1674,32 @@ async def plan_documents(
 
 
 async def choose_documents(
-    request, user, valves, question, tools, candidates, timer, trace, timeout=30
+    request,
+    user,
+    valves,
+    question,
+    tools,
+    candidates,
+    timer,
+    trace,
+    timeout=None,
+    *,
+    level="high",
 ):
     try:
         selected = await asyncio.wait_for(
             plan_documents(
                 request,
                 user,
-                valves.VISION_MODEL.strip(),
+                valves,
+                level,
                 question,
                 tools,
                 candidates,
                 timer,
                 trace,
             ),
-            timeout=min(timeout, 30),
+            timeout=read_timeout(valves, level) if timeout is None else timeout,
         )
         if selected:
             return selected
@@ -4171,13 +4209,14 @@ async def answer_slides(
     level,
     timer,
     recovery=None,
+    *,
+    deadline=None,
 ):
     """Read ranked candidates independently. Only explicit comparisons combine slides."""
     now = asyncio.get_running_loop().time
-    effort = valves.HIGH_REASONING_EFFORT if level == "high" else level
-    deadline = (
-        now() + {"low": 30, "medium": 180, "high": valves.HIGH_TIMEOUT_SECONDS}[level]
-    )
+    effort = reasoning_effort(valves, level)
+    if deadline is None:
+        deadline = now() + read_timeout(valves, level)
     batch_limit = valves.HIGH_MAX_SLIDES if level == "high" else 1
     batches = [candidates] if pinned else [[r] for r in candidates[:batch_limit]]
     ranked = len(batches) > 1 or recovery is not None
@@ -4392,6 +4431,7 @@ async def answer_slides(
                         timer,
                         tried,
                         deadline - now(),
+                        level=level,
                     )
                     if selection:
                         remaining_rows = prioritize(
@@ -4440,7 +4480,6 @@ def _valve_schema(schema):
     # valid on load and round-trip them in model_dump.
     for field in (
         "HIGH_FULL_PAGE_FIRST",
-        "HIGH_TIMEOUT_SECONDS",
         "HIGH_DETAIL_IMAGE_MIB",
         "RERANK_TIMEOUT_SECONDS",
     ):
@@ -4455,6 +4494,7 @@ def _valve_schema(schema):
         )
     if not FOLDER_ID:
         fields.pop("LIBRARY_DIR", None)
+        fields.pop("HIGH_TIMEOUT_SECONDS", None)
 
 
 class _SavedEvidence(BaseModel):
@@ -4498,19 +4538,27 @@ class Pipe:
             description="Optional approved Open WebUI model ID for High only. Blank uses VISION_MODEL. The upstream deployment controls its own input limits.",
         )
         VISION_MAX_TOKENS: int = Field(
-            default=0,
+            default=32768 if FOLDER_ID else 0,
             ge=0,
-            description="Maximum completion tokens per vision call, including reasoning. Zero uses automatic diagram budgets and leaves ordinary reads to the provider.",
+            description="Request this many completion tokens per call, including reasoning. Zero omits max_tokens and uses the Open WebUI or server default.",
         )
+        if FOLDER_ID:
+            MATCH_INITIAL_TOKENS: int = Field(
+                default=0,
+                ge=0,
+                description="Optional smaller first budget for diagram requests. Set below VISION_MAX_TOKENS to allow one retry at the full budget. Zero starts at the full budget.",
+            )
         VISION_MAX_IMAGE_EDGE: int = Field(
             default=4800,
             ge=1024,
             le=4800,
             description="Maximum long edge in pixels for each PDF render, including High retries. Keep 4800 for full detail unless the provider has a known smaller limit.",
         )
-        HIGH_REASONING_EFFORT: Literal["xhigh", "high"] = Field(
+        HIGH_REASONING_EFFORT: Literal[
+            "xhigh", "high", "medium", "low", "minimal", "Open WebUI"
+        ] = Field(
             default="xhigh",
-            description="Reasoning effort for ordinary High reads. Choose high if the endpoint does not support xhigh. Match selects its own effort for diagram observations.",
+            description="Reasoning effort for every High request, including diagram matching and document selection. Choose Open WebUI to omit the field. Glimmer 1.5 supports low through xhigh. Inkling also accepts minimal.",
         )
         HIGH_TIMEOUT_SECONDS: int = Field(
             default=900,
@@ -4924,10 +4972,20 @@ class Pipe:
                 )
             )
         )
+        deadline = asyncio.get_running_loop().time() + read_timeout(reader, level)
         if plan_first:
             tools = DocumentTools(rows, deck)
             selected = await choose_documents(
-                request, user, reader, question, tools, candidates, timer, trace
+                request,
+                user,
+                reader,
+                question,
+                tools,
+                candidates,
+                timer,
+                trace,
+                timeout=deadline - asyncio.get_running_loop().time(),
+                level=level,
             )
             if len(selected) == 2:
                 candidates, comparison = selected, True
@@ -4966,6 +5024,7 @@ class Pipe:
                 level,
                 timer,
                 recovery,
+                deadline=deadline,
             )
         except SourceError as exc:
             return warning + str(exc)
