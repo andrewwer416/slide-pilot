@@ -9,6 +9,7 @@ import io
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from importlib.util import find_spec
 from pathlib import Path
@@ -26,6 +27,45 @@ from webui_match.reader.gateway import Gateway, ReaderError, Settings
 
 def reply(text='{"color":"blue"}', finish="stop"):
     return dict(choices=[dict(message=dict(content=text), finish_reason=finish)])
+
+
+def thin_diagram():
+    """Adjacent names with individual glyph bounds and six narrow paths."""
+    marks = ["0.03 0.09 0.2 rg 0.15 0.31 0.5 RG 0.42 w"]
+    for x, item, dx, dest, offset in (
+        (140, "Greenhouse", 98, "3&4", 31),
+        (455, "Clover", 51, "Lot 6", 40),
+        (575, "Orchid", 52, "Lane", 39),
+        (869, "Lake View", 82, "Gate", 38),
+        (1180, "Sunrise", 60, "Post", 35),
+        (1450, "River", 41, "Dock", 39),
+    ):
+        marks.extend(
+            [
+                f"BT /F1 35 Tf {x - dx} 715 Td ({item}) Tj ET",
+                f"BT /F1 35 Tf {x - offset} 165 Td ({dest}) Tj ET",
+                f"{x} 703 m {x} 202 l S",
+            ]
+        )
+    stream = "\n".join(marks).encode()
+    result = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for obj in (
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1680 945] "
+        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ):
+        offsets.append(len(result))
+        result += b"%d 0 obj\n" % len(offsets) + obj + b"\nendobj\n"
+    start = len(result)
+    result += b"xref\n0 6\n0000000000 65535 f \n"
+    for pos in offsets:
+        result += b"%010d 00000 n \n" % pos
+    result += b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % start
+    return bytes(result)
 
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):
@@ -377,6 +417,10 @@ class FolderUpgradeTests(unittest.IsolatedAsyncioTestCase):
             testcase.assertFalse(item["is_global"] or item["is_active"])
             source = item.pop("content")
             testcase.assertEqual(source, file.read_text())
+            testcase.assertIn(
+                f"title: Slide Pilot · Match {build.MATCH_RELEASE}\n", source
+            )
+            testcase.assertNotIn("__MATCH_RELEASE__", source)
             for token in (
                 "from match_reader",
                 "from webui_match",
@@ -500,6 +544,7 @@ class FolderUpgradeTests(unittest.IsolatedAsyncioTestCase):
             get_model.assert_not_awaited()
             result = await ask("Check reader")
             get_model.assert_awaited_once_with(model)
+            self.assertIn(f"Slide Pilot Match {build.MATCH_RELEASE} · ", result)
             self.assertIn("max_completion_tokens=768", result)
             self.assertIn("can replace max_tokens", result)
             self.assertNotIn("PRIVATE", result)
@@ -672,6 +717,67 @@ class FolderUpgradeTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(page.source.closed)
             self.assertEqual(render.call_count, 2)
             self.assertTrue(all(call.args[2] <= 736 for call in render.call_args_list))
+
+    @unittest.skipUnless(find_spec("cv2"), "requires the visual indexing dependencies")
+    async def test_packaged_reader_reconciles_disputed_names_before_matching(self):
+        m = self.module
+        data = thin_diagram()
+        hit = hashlib.sha256(data).hexdigest()
+        calls = []
+
+        async def generate(payload, grammar, stage):
+            calls.append(stage)
+            if stage == "inventory":
+                # Only the visible name groups, with two recognition errors.
+                return json.dumps(
+                    dict(
+                        items=[
+                            "Greenh",
+                            "Clover Orchid",
+                            "Lake View",
+                            "Sunrise",
+                            "River",
+                        ],
+                        destinations=["Gate", "Lot 6", "Dock", "Lane", "3&4", "Post"],
+                    )
+                )
+            self.assertEqual(stage, "describe")
+            return json.dumps(
+                dict(
+                    listEach="labels",
+                    assignTo="locations",
+                    A="labels",
+                    B="locations",
+                    listGroup="A" if calls.count(stage) == 1 else "B",
+                )
+            )
+
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root) / "sheet.pdf"
+            source.write_bytes(data)
+            result, status = await m._sp_load("webui").respond(
+                lambda row: source,
+                [dict(deck="Sheet.pptx", source=hit, slide=4, page=1)],
+                "Match each label to its location.",
+                "Muse-Glimmer-1.5",
+                generate,
+                asyncio.get_running_loop().time() + 90,
+                profile="muse",
+                page_type=m._SPPage,
+                render_preview=m.render_pdf,
+                on_selected=lambda n: self.assertEqual(n, 4),
+                reading=threading.Lock(),
+                pinned=True,
+            )
+        self.assertIn("6 measured pairs", status)
+        for pair in (
+            "Greenhouse | 3&4",
+            "Clover | Lot 6",
+            "Orchid | Lane",
+            "Lake View | Gate",
+        ):
+            self.assertIn("| " + pair + " |", result)
+        self.assertNotIn("&amp;", result)
 
     def test_inventory_is_pinned_and_split_builds_stay_independent(self):
         with tempfile.TemporaryDirectory() as directory:

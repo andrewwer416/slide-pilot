@@ -381,8 +381,10 @@ def export_folder(root, target, name, identifier):
 
 
 def folder_instructions(identifier):
+    from webui_match.build import MATCH_RELEASE
+
     print(
-        f"Match RC8 included. For an existing chat Pipe, edit it in Admin Panel → Functions "
+        f"Match {MATCH_RELEASE} included. For an existing chat Pipe, edit it in Admin Panel → Functions "
         f"and paste the contents of {identifier}.py. Keep the same ID and Valves. "
         f"Use {identifier}.json only for a new installation."
     )

@@ -47,7 +47,62 @@ def cross_section(rgb, path):
     return peak
 
 
-def reject(rgb, row):
+def blank_interval(rgb, path, peak):
+    """Check for a real cut in an otherwise continuous stroke.
+
+    A detector can smooth over a blank interval. Conversely its centerline
+    can drift sideways at a crossing. Re-fit the local chord and require
+    blank paper on the chord as well before declaring an interruption.
+    """
+    low = np.flatnonzero(peak < 4)
+    if len(low) < 4 or len(low) > 0.12 * len(peak):
+        return False
+    v = np.asarray(path, dtype=np.float32)
+    arc = np.r_[0, np.cumsum(np.linalg.norm(np.diff(v, axis=0), axis=1))]
+    for run in np.split(low, np.flatnonzero(np.diff(low) > 1) + 1):
+        if len(run) < 4 or run[0] < 16 or run[-1] > len(peak) - 17:
+            continue
+        start, stop = 3 + 2 * run[0] - 28, 3 + 2 * run[-1] + 28
+        a, b = np.stack([np.interp([start, stop], arc, c) for c in v.T], axis=1)
+        if np.linalg.norm(b - a) < 0.94 * (stop - start):
+            continue
+        check = cross_section(rgb, [a, b])
+        if check is None or min(np.median(check[:10]), np.median(check[-10:])) < 12:
+            continue
+        if np.diff(np.flatnonzero(check >= 4)).max(initial=0) < 5:
+            continue
+        for i in run:
+            x, y = [round(np.interp(3 + 2 * i, arc, c)) for c in v.T]
+            patch = rgb[y - 5 : y + 6, x - 5 : x + 6]
+            if patch.shape[:2] == (11, 11) and np.ptp(patch, axis=(0, 1)).max() <= 2:
+                return True
+    return False
+
+
+def shared_run(rgb, path):
+    """A turn onto a through-line followed by another turn off it
+    leaves two competing T contacts. A single elbow fit cannot choose.
+    """
+    for a, b, c, d in zip(path, path[1:], path[2:], path[3:]):
+        axis = np.subtract(c, b)
+        length = np.linalg.norm(axis)
+        if length < 55:
+            continue
+        axis = axis / length
+        arms = (np.subtract(a, b), np.subtract(d, c))
+        if any(
+            np.linalg.norm(v) < 24 or abs(np.dot(axis, v)) > 0.15 * np.linalg.norm(v)
+            for v in arms
+        ):
+            continue
+        first = cross_section(rgb, [b - 68 * axis, b - 5 * axis])
+        last = cross_section(rgb, [c + 5 * axis, c + 68 * axis])
+        if all(s is not None and (s >= 9).mean() >= 0.92 for s in (first, last)):
+            return True
+    return False
+
+
+def rejection(rgb, row):
     """Reject a long shadow boundary only when both approaches lack a stroke.
 
     A center section may coincide with a real divider. Crossings, short
@@ -55,10 +110,19 @@ def reject(rgb, row):
     Look for sustained missing contrast on both sides before intervening.
     """
     if row.get("native") or row.get("b") is None:
-        return False
-    peaks = cross_section(rgb, proof.route(row))
+        return
+    path = proof.route(row)
+    peaks = cross_section(rgb, path)
     if peaks is None or len(peaks) < 24:
-        return False
+        return
+    if not any(
+        row.get(k)
+        for k in ("interval", "intermittent", "bridges", "junction", "joints")
+    ):
+        if row.get("support") == ["bend"] and shared_run(rgb, path):
+            return "Ambiguous turns along a shared stroke"
+        if blank_interval(rgb, path, peaks):
+            return "Visible break in an otherwise continuous stroke"
     # A terminal can still be inside the caption, an icon or a node's
     # border. That contrast says nothing about a line leaving the node.
     # Skip one cross-section radius at each end, even on short paths.
@@ -67,17 +131,19 @@ def reject(rgb, row):
     # dashes. Preserve a sustained weaker signal at both contacts.
     faint = peaks >= 4
     if min(faint[:48].mean(), faint[-48:].mean()) >= 0.6:
-        return False
+        return
     on = peaks >= 12
-    return bool(max(on[:48].mean(), on[-48:].mean()) < 0.12)
+    if max(on[:48].mean(), on[-48:].mean()) < 0.12:
+        return "Both approaches follow a fill or shadow boundary without a visible line"
 
 
 def review(rgb, rows):
     for i, row in enumerate(rows):
-        if reject(rgb, row):
+        reason = rejection(rgb, row)
+        if reason:
             rows[i] = dict(
                 a=row["a"],
                 b=None,
                 reason="ambiguous",
-                rejection="Both approaches follow a fill or shadow boundary without a visible line",
+                rejection=reason,
             )

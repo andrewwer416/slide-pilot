@@ -7,7 +7,8 @@ from functools import lru_cache
 
 import cv2
 import numpy as np
-from match_reader import second_read, spelling
+
+from .. import second_read, spelling
 
 
 @lru_cache(maxsize=1)

@@ -17,6 +17,7 @@ from . import (
     geometry,
     ink,
     inventory,
+    label_review,
     labels,
     lookup,
     palette,
@@ -39,6 +40,34 @@ def render(page, edge):
 
 def measure(paths, objects):
     return dict(paths=anchors.projections(paths, objects), objs=objects)
+
+
+def separate_arrivals(pdf, number, rgb, layers, entries, paths):
+    """Do not splice two native leads into a V at a named panel."""
+    if not any(len(p["edges"]) > 1 for p in paths):
+        return paths
+    from . import panels
+
+    shapes = [
+        o for o in anchors.surfaces(layers) if panels.contains_subject(o, entries)
+    ]
+    if not shapes:
+        return paths
+    boundary = panels.Boundaries(shapes)
+
+    def terminal(p):
+        return boundary(p, radius=8)
+
+    for path in paths:
+        if len(path["edges"]) < 2:
+            continue
+        ends = {tuple(e["xy"]) for e in path["ends"]}
+        for edge in path["edges"]:
+            if any(
+                tuple(p) not in ends and terminal(tuple(p)) for p in (edge[0], edge[-1])
+            ):
+                return vectors.native_paths(pdf, number, rgb, layers, terminal)[0]
+    return paths
 
 
 def views(rgb, layers, frames=()):
@@ -71,14 +100,14 @@ def expanded(page, rgb, layers, frames=()):
     return stages
 
 
-def read_labels(session, rgb, regions, observations):
+def read_labels(session, rgb, layers, regions, groups, paths, frames):
     entries = [
         label_entry for label_entry in regions if label_entry["kind"] == "native"
     ]
-    groups = [s for r in observations for g in r for s in g]
+    names = [s for group in groups for s in group]
     placed = {inventory.token(label_entry["text"]) for label_entry in entries}
-    missing = [name for name in groups if inventory.token(name) not in placed]
-    if len(entries) >= 4 and len(missing) < max(3, len(groups) * 0.27):
+    missing = [name for name in names if inventory.token(name) not in placed]
+    if len(entries) >= 4 and len(missing) < max(3, len(names) * 0.27):
         lines = entries
     else:
         lines = [dict(label_entry) for label_entry in regions]
@@ -91,11 +120,12 @@ def read_labels(session, rgb, regions, observations):
             )
             for i, (word, scores) in zip(subset, glyphs):
                 lines[i].update(tool=word, confidence=[round(v, 4) for v in scores])
-    lines = spelling.corroborate(lines, observations)
-    selected, remaining, unused = inventory.register(lines, observations)
+    lines, groups = label_review.review(rgb, layers, lines, groups, paths, frames)
+    lines = spelling.corroborate(lines, [groups])
+    selected, remaining, unused = inventory.register(lines, [groups])
     for row in selected + remaining:
         row["text"] = spelling.choose_word(row)
-    return selected, remaining, unused
+    return selected, remaining, unused, groups
 
 
 def retrace(row, resources):
@@ -153,6 +183,13 @@ def surface_evidence(lines, resources, rows):
                     d[key] = p[key]
             if h.get("knot"):
                 d["junction"] = True
+            if (
+                len(p["ends"]) > 2
+                and not (d["native"] or p["dots"] or h.get("knot"))
+                and set(d["support"])
+                <= {"sensitive", "standard", "strong", "ridges", "smaller", "larger"}
+            ):
+                d["unmarked_fork"] = True
             if p.get("profile"):
                 d.update(profile=p["profile"])
             if d["native"]:
@@ -217,7 +254,7 @@ def process(page, question, session):
         from . import tinted_paths
         from .graph import inspect
 
-        result = inspect(session, page, rgb, layers, frames, question)
+        result = inspect(session, page, rgb, layers, frames, question, paths)
         return complete(**tinted_paths.restrict(result, rgb, question))
     if request == "photos":
 
@@ -229,9 +266,11 @@ def process(page, question, session):
         )
     overview = render(page, 1640)
     observations = backend.collect(session, overview, question)
-    base["observations"] = observations
     regions = labels.discover(rgb, layers, pdf, page.number)
-    entries, remaining, unused = read_labels(session, rgb, regions, [observations])
+    entries, remaining, unused, observations = read_labels(
+        session, rgb, layers, regions, observations, paths, frames
+    )
+    base["observations"] = observations
     if not paths:
         from . import alternatives
 
@@ -260,6 +299,7 @@ def process(page, question, session):
         return complete(
             state="unresolved", reason="Cannot identify both groups", pairs=[]
         )
+    paths = separate_arrivals(pdf, page.number, rgb, layers, entries, paths)
     raster = composite.needs_image(paths, frames, layers, entries)
     base["evidence"] = (
         "mixed" if raster and paths else ("image" if raster else "vector")
@@ -303,6 +343,7 @@ def process(page, question, session):
             resources["standard"], rgb, layers, separated, ["pulse24"]
         )
         resources.update(patterns.confirm(shapes, lines, profiles.ridge, separated[6]))
+    anchors.caption_frames(rgb, lines, resources)
     choices = decision.decide(resources, lines, circles)
     if raster:
         checks.adjudicate(choices, lines, resources, profiles)
@@ -357,6 +398,19 @@ def process(page, question, session):
                 base["lines"] = lines
                 choices = probe
     evidence = surface_evidence(lines, resources, choices)
+    from . import fine_lines
+
+    fine_lines.recover(
+        page,
+        rgb,
+        layers,
+        lines,
+        next(iter(resources.values()))["objs"],
+        evidence,
+        prior=choices,
+    )
+    if not raster and any(r.get("stage") == "fine stroke" for r in evidence):
+        base["evidence"] = "mixed"
     landing.verify(
         rgb,
         layers,

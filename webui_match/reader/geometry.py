@@ -170,10 +170,10 @@ def _prune(edges, joints, tips):
     return edges
 
 
-def _pairing(edges, ends):
+def _pairing(edges, ends, radius=19):
     def cost(pair):
         a, b = pair
-        return 1 + dot(*[ray(edges[i].at(end), 19) for i, end in (a, b)])
+        return 1 + dot(*[ray(edges[i].at(end), radius) for i, end in (a, b)])
 
     def options():
         a, b, c, d = ends
@@ -184,7 +184,7 @@ def _pairing(edges, ends):
     return min(options())
 
 
-def _route(edges, joints):
+def _route(edges, joints, radius=19):
     """At an unmarked crossing, connect opposite tangents, never every arm."""
     conn = _halfedges(edges)
     code = {}
@@ -221,7 +221,7 @@ def _route(edges, joints):
         if (idx, 0) in handled or (idx, 1) in handled:
             continue
         arms = [p for p in conn[a] + conn[b] if p[0] != idx]
-        cost, pairs = _pairing(edges, arms)
+        cost, pairs = _pairing(edges, arms, radius)
         if cost < 0.23 and (len(e.points) < 11 or cost < 0.08):
             cross(conn[a] + conn[b], pairs)
             link((idx, 0), pairs[0][0])
@@ -231,7 +231,7 @@ def _route(edges, joints):
             continue
         if len(arms) >= 4 and code[v] < 88:
             if len(arms) == 4:
-                cost, pairs = _pairing(edges, arms)
+                cost, pairs = _pairing(edges, arms, radius)
                 if cost < 0.60:
                     cross(arms, pairs)
                     continue
@@ -278,6 +278,7 @@ def ink_paths(
     span=76,
     precomputed=None,
     stitch=False,
+    crossing_radius=19,
 ):
     if precomputed is not None:
         mask = precomputed
@@ -313,7 +314,7 @@ def ink_paths(
                 x, y = map(round, pts[idx])
                 marks.append(((x, y), k))
     contacts = _halfedges(edges)
-    for parts, invalid in _route(edges, joints):
+    for parts, invalid in _route(edges, joints, crossing_radius):
         conn = _halfedges(parts)
         length = sum(seg.length() for seg in parts)
         if length < 26:

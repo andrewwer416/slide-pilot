@@ -159,12 +159,18 @@ def decide(names, resources, profiles):
     return process.surface_evidence(names, resources, rows)
 
 
-def inspect(session, page, rgb, layers, photos, question):
+def inspect(session, page, rgb, layers, photos, question, paths=()):
     pdf = page.source
     regions = labels.discover(rgb, layers, pdf, page.number)
     kind, subjects, regions = survey.collect(
         session, process.render(page, 1640), question, rgb, regions
     )
+    if kind == "diagram" and subjects:
+        from . import label_review
+
+        regions, (subjects,) = label_review.review(
+            rgb, layers, regions, [subjects], paths, photos
+        )
     base = dict(kind=kind, observations=subjects)
     if kind in ("table", "chart", "other") and not subjects:
         return dict(
@@ -296,6 +302,22 @@ def inspect(session, page, rgb, layers, photos, question):
         else ("mixed" if "native" in views else "image")
     )
     proposed = decide(names, views, profiles)
+    if (
+        kind == "diagram"
+        and not landing.explicit(question)
+        and not tinted_paths.named_color(question)
+    ):
+        from . import fine_lines
+
+        fine_lines.recover(
+            page,
+            rgb,
+            layers,
+            names,
+            next(iter(views.values()))["objs"],
+            proposed,
+            network=True,
+        )
     if "standard" in views:
         from . import ownership, section
 
@@ -303,6 +325,8 @@ def inspect(session, page, rgb, layers, photos, question):
         section.review(rgb, proposed)
         ownership.review(rgb, layers, owners, names, proposed, graph=True)
     verified = [r for r in proposed if r["b"] is not None]
+    if where == "vector" and any(r.get("stage") == "fine stroke" for r in verified):
+        where = "mixed"
     rows = network.beside_gap(names, verified)
     if "standard" in views:
         from . import approach

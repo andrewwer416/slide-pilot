@@ -95,6 +95,53 @@ def observations(resources, entries):
     return out
 
 
+def _omitted_peer(rgb, members, feats, j, n, obs):
+    """A bare caption missing from the overview can still own a terminal."""
+    from .scene import printmap
+
+    line = members[j]
+    word = token(line["text"])
+    if len(word) < 2 or any(token(m["text"]) == word for m in members[:n]):
+        return False
+    h = feats[j]["h"]
+    peers = [
+        k
+        for k in range(n)
+        if similarity(feats[j], feats[k]) >= 0.53
+        and min(
+            abs(feats[j]["y"] - feats[k]["y"]),
+            abs(feats[j]["x"] - feats[k]["x"]),
+            abs(line["box"][0] - members[k]["box"][0]),
+            abs(line["box"][2] - members[k]["box"][2]),
+        )
+        < 0.8 * h
+    ]
+    if len(peers) < 2:
+        return False
+    contacts = defaultdict(set)
+    for event in obs:
+        hits = event["hits"]
+        if j not in hits or len(hits) != 2:
+            continue
+        (k,) = set(hits) - {j}
+        if (
+            k >= n
+            or max(v["cost"] for v in hits.values()) > 23
+            or min(v["margin"] for v in hits.values()) < 8
+        ):
+            continue
+        contacts[k].add(event["stage"])
+    if len(contacts) != 1:
+        return False
+    stages = next(iter(contacts.values()))
+    if len(stages) < 2 and "native" not in stages:
+        return False
+    if line.get("kind") == "native":
+        return True
+    ((read, scores),) = printmap.read(rgb, [line["box"]])
+    return bool(token(read) == word and scores and min(scores) > 0.76)
+
+
 def recover(entries, remaining, rgb, resources):
     """Find overlooked peers at the other side of the slide."""
     if len(entries) < 3 or len(entries) > 26:
@@ -226,6 +273,16 @@ def recover(entries, remaining, rgb, resources):
             if len(names) == 1 and names[0][1] < 0
         }
         if j not in owned:
+            if _omitted_peer(rgb, members, feats, j, n, obs):
+                out.append(
+                    dict(
+                        members[j],
+                        ref=members[j]["text"],
+                        votes=[],
+                        match=1.0,
+                        discovery="terminal",
+                    )
+                )
             return out
         similar = sum(
             k in owned and similarity(feats[j], feats[k]) > 0.52 for k in range(n)
@@ -371,23 +428,29 @@ def infer(terms, rgb, resources):
     if len(agree) * 2 < len(present):
         agree = set(present) - agree
     dissent = set(present) - agree
-    if len(dissent) == 1 and len(agree) >= max(6, len(entries) * 0.78):
-        # The category inventory and a wide, empty strip agree on which
-        # bank contains each label. One false merger cannot override both.
-        j = next(iter(dissent))
-        same = [i for i in agree if votes_backup[i] * votes_backup[j] > 0]
-        other = [i for i in agree if votes_backup[i] * votes_backup[j] < 0]
-        if min(len(same), len(other)) >= 3:
+    if dissent and (
+        len(dissent) == 1
+        and len(agree) >= max(6, len(entries) * 0.78)
+        or len(present) == n
+        and n >= 8
+    ):
+        # Missing wires can leave several peers isolated. Require a
+        # consistent inventory AND a wide, empty strip between the groups.
+        left = [i for i in present if votes_backup[i] < 0]
+        right = [i for i in present if votes_backup[i] > 0]
+        if min(len(left), len(right)) >= 3:
             for axis, span in [("x", rgb.shape[1]), ("y", rgb.shape[0])]:
-                p = [feats[i][axis] for i in same + [j]]
-                q = [feats[i][axis] for i in other]
+                p = [feats[i][axis] for i in left]
+                q = [feats[i][axis] for i in right]
                 if (
                     max(min(p) - max(q), min(q) - max(p)) > 0.39 * span
                     and max(np.ptp(p), np.ptp(q)) < 0.22 * span
                 ):
-                    entries[j].update(
-                        role="item" if result[j] else "dest", bank_agreement=True
-                    )
+                    for j in dissent:
+                        entries[j].update(
+                            role="item" if result[j] else "dest", bank_agreement=True
+                        )
+                    dissent.clear()
                     break
     if dissent and len(agree) >= max(4, len(present) * 0.74):
         for i in dissent:

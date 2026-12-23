@@ -115,7 +115,8 @@ async def respond(
                 result = process(page, question, session)
             result.update(slide=row["slide"])
             count = len(selector.calls) + len(session.calls)
-            links = sum(r["b"] is not None for r in result.get("rows", []))
+            links = [r for r in result.get("rows", []) if r["b"] is not None]
+            fine = sum(r.get("stage") == "fine stroke" for r in links)
             text = answer(result)
             if (
                 not result.get("rows")
@@ -127,14 +128,18 @@ async def respond(
             def units(n, noun):
                 return f"{n} {noun}" + ("" if n == 1 else "s")
 
-            return text, " · ".join(
-                [
-                    units(len(rows), "candidate slide"),
-                    "1 slide analyzed",
-                    units(count, "visual observation"),
-                    units(links, "measured pair"),
-                ]
-            )
+            details = [
+                units(len(rows), "candidate slide"),
+                "1 slide analyzed",
+                units(count, "visual observation"),
+                units(len(links), "measured pair"),
+            ]
+            if fine:
+                details.append(
+                    units(fine, "pair")
+                    + " verified by enlarged edges and stroke contrast"
+                )
+            return text, " · ".join(details)
 
     try:
         return await asyncio.wait_for(

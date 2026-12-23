@@ -1,4 +1,4 @@
-# Folder diagram reader
+# Folder diagram reader · Match RC9
 
 Follow the [in-place upgrade](../README.md#upgrade-an-existing-folder-pipe). The normal `package.sh --folder` export builds this reader into the chat Function under your existing ID. The folder index and source PDFs keep their existing format.
 
@@ -9,6 +9,16 @@ High effort with Auto evidence routes diagram assignments, photo matching, indiv
 The reader chooses one slide before it inspects paths or matches subjects. A filename and slide number go directly to that slide. Otherwise the reader uses the ranked search results and compares small previews in groups of up to six. When search has no scores, a scope of up to 36 slides can use visual selection alone. Setting document tools to Off keeps the search shortlist. If the model finds no match or the previews look like competing revisions, the reader asks for a slide number.
 
 The folder reader opens one PDF at a time. It verifies each needed file in 1 MiB chunks once per unchanged revision within the question. PDFium can revisit the selected page directly on disk for crops, labels and vector paths. File size can affect verification time. There is no combined PDF size limit. The effort summary reports how many candidate slides were considered and how many were analyzed. A measured path can still be wrong, especially at an occlusion or junction.
+
+### Small captions and thin connectors
+
+The reader checks the model's list of names against the printed slide before matching. It can widen a clipped crop to read the remaining letters, use PDF glyph positions to separate adjacent names and check whether two captions have distinct contact points. A longer name needs support in the local text. A single multiword name can stay together even when the overview splits it.
+
+When captions crowd the next row of pictures, the reader looks for the same caption placement across several visible frames. A picture with no readable caption can stay unnamed. On editable diagrams, separate strokes can end at the same named box.
+
+When the first pass misses a route, the reader can render the selected page at twice the normal resolution. It traces edges at that resolution and separately checks for a narrow change in color or brightness with background on both sides. The traces must agree on the route and the two contacts. The reader also checks for breaks, ambiguous turns and lines that continue past the labels. This runs locally with the existing CPU dependencies. There is no extra vision request for edge detection and no new setting.
+
+The effort summary shows how many pairs this check recovered when it contributed to the answer. “No complete route” means the reader could not verify a continuous path. A very faint line can disappear entirely from a compressed screenshot. An export that preserves the original PowerPoint line shapes gives the reader more evidence.
 
 ## Checks and troubleshooting
 
@@ -36,4 +46,4 @@ The reader is based on [the published RC8 source](https://github.com/andrewwer41
 
 `build.py` follows static imports from the reader entry points and rewrites internal imports as calls to lazy module factories. `runtime.txt` provides the host bindings in the exported Pipe. The model inventory is checked before publishing a new index. A code-only build leaves an existing library untouched. The shipping command mounts this directory read-only into the installed packaging image.
 
-Run `python -m unittest discover -s tests -p 'test_*match*.py'` in a checkout with the project dependencies. The tests use a simulated gateway, a generated index and temporary PDFs with sparse streams to exercise oversized sources. The [published examples](https://github.com/andrewwer416/slide-pilot/tree/08f0cd4ae48f34a82c04b38963967420648d89f2/examples) are independent of the installation.
+Run `python -m unittest discover -s tests -p 'test_*match*.py'` in a checkout with the project dependencies. The tests use a simulated gateway, a generated index and temporary PDFs with sparse streams to exercise oversized sources. They also cover clipped and merged captions, ambiguous intersections, broken and faint strokes, and the final answer table in the packaged Function. The [published examples](https://github.com/andrewwer416/slide-pilot/tree/08f0cd4ae48f34a82c04b38963967420648d89f2/examples) are independent of the installation.

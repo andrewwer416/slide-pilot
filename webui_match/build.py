@@ -13,6 +13,7 @@ import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+MATCH_RELEASE = "RC9"
 READER = "match_reader."
 NOTES = ("NOTICE.txt", "Apache-2.0.txt")
 
@@ -96,7 +97,7 @@ def specialize(name, code):
 
 
 class InternalImports(ast.NodeTransformer):
-    """Resolve RC8 imports as direct calls to private, statically defined factories."""
+    """Resolve reader imports as direct calls to private, statically defined factories."""
 
     def __init__(self, current):
         self.current = current
@@ -207,7 +208,7 @@ def factories(root):
     for name, body in sorted(done.items()):
         factory = "_sp_module_" + name.replace(".", "__")
         pieces.append(
-            f"# RC8 · {name}\ndef {factory}():\n"
+            f"# {MATCH_RELEASE} · {name}\ndef {factory}():\n"
             + textwrap.indent(body, "    ")
             + "\n    return _SPNamespace(**locals())\n"
         )
@@ -222,7 +223,8 @@ def factories(root):
 
 def integrate(code):
     code = replace_once(
-        code, "title: Slide Pilot\n", "title: Slide Pilot · Match RC8\n"
+        code, "title: Slide Pilot\n", f"title: Slide Pilot · Match {MATCH_RELEASE}\n"
     )
     runtime = (HERE / "runtime.txt").read_text(encoding="utf8")
+    runtime = runtime.replace("__MATCH_RELEASE__", MATCH_RELEASE)
     return "\n\n".join((code, runtime, factories(HERE / "reader"), models(HERE))) + "\n"

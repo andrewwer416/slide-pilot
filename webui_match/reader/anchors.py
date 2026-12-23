@@ -7,7 +7,7 @@ import numpy as np
 
 from .geometry import dot, unit
 from .labels import box_dist, center, dimension
-from .offsets import repeated
+from .offsets import crowded, repeated, reserve_captions
 
 
 def surfaces(layers):
@@ -107,6 +107,7 @@ def bind_cards(objs, lines):
             attached[i] = [(j, cost) for cost, j in scores if cost < scores[0][0] + 58]
     for i, j in repeated(objs, lines).items():
         attached[i] = [(j, 12)]
+    reserve_captions(objs, lines, attached)
     return attached, contained
 
 
@@ -114,6 +115,16 @@ def _aligned(p, q):
     dx = abs(p[0] - q[0])
     dy = abs(p[1] - q[1])
     return min(dx, dy)
+
+
+def caption_frames(rgb, lines, resources):
+    """Store the same measured picture rims in each view of the page."""
+    matched = crowded(rgb, lines, next(iter(resources.values()))["objs"])
+    if not matched:
+        return
+    for view in resources.values():
+        view["objs"] = view["objs"] + matched
+        projections(view["paths"], view["objs"])
 
 
 def _alignments(lines, paths):
@@ -141,6 +152,18 @@ def nearest(end, objs, lines, bound, offsets=(), native=False):
     choices = []
     limit = 24 + (4 if end["tip"] > 90 else 0)
     beyond = set()
+    frames = [
+        (d, i)
+        for i, d, inward, away in end["near"]
+        if "caption" in objs[i] and d <= 18 and inward >= -4 and away > 0.1
+    ]
+    if frames:
+        d, i = min(frames)
+        j = objs[i]["caption"]
+        margin = min((x - d for x, k in frames if k != i), default=100)
+        if j is None or margin < 7:
+            return None
+        return dict(cost=max(0, d), label=j, card=i, margin=margin)
     for i, d, inward, away in end["near"]:
         if i not in attached:
             continue
@@ -207,6 +230,10 @@ def nearest(end, objs, lines, bound, offsets=(), native=False):
             }
         )
         if d > 108 and (aligned > 35 or not peers):
+            continue
+        if d > 108 and j in contained:
+            # A distant free end aligned with a named panel can be the
+            # other half of a broken line. The stroke must reach the panel.
             continue
         if j in contained and d > 80 and not peers and aligned > 12:
             continue

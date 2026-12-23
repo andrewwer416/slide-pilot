@@ -87,12 +87,24 @@ def native(pdf, page, shape):
             if current:
                 box = union(current)
                 if area(box) > 0:
+                    text = "".join(letters)
+                    # Keep the actual glyph bounds around a space. PDFium
+                    # can emit two neighboring captions on one baseline.
+                    words = []
+                    start = 0
+                    parts = text.split()
+                    if sum(map(len, parts)) == len(current):
+                        for word in parts:
+                            stop = start + len(word)
+                            words.append((word, list(union(current[start:stop]))))
+                            start = stop
                     result.append(
                         dict(
                             box=list(box),
-                            text="".join(letters),
+                            text=text,
                             kind="native",
                             style=stamp,
+                            words=words,
                         )
                     )
             current.clear()
@@ -201,6 +213,12 @@ def candidates(layers, pdf, page, rgb=None):
                 )
 
             lines = [label_entry for label_entry in lines if legible(label_entry)]
+            for line in lines:
+                words = line.get("words")
+                if words and not all(legible({"box": b}) for _, b in words):
+                    # A hidden run next to visible print must not become
+                    # a new endpoint based on its PDF coordinates alone.
+                    line.pop("words")
     labels = native_lines(lines)
     for visual in printed(layers):
         b = visual["box"]
@@ -263,12 +281,21 @@ def native_lines(labels):
             ):
                 found.append((abs(gap) + abs(y - v), i))
         if not found:
-            runs.append(dict(line, tail=b))
+            runs.append(
+                dict(line, tail=b, words=list(line.get("words") or [(line["text"], b)]))
+            )
         else:
             _, idx = min(found)
             item = runs[idx]
             a = item["tail"]
             spacer = " " if b[0] - a[2] >= 0.27 * max(h, dimension(a)[1]) else ""
+            words = list(line.get("words") or [(line["text"], b)])
+            if not spacer:
+                # Exporters often split one word into multiple font runs.
+                prefix, left = item["words"].pop()
+                suffix, right = words[0]
+                words[0] = (prefix + suffix, list(union([left, right])))
+            item["words"].extend(words)
             item.update(
                 tail=b,
                 box=list(union([item["box"], b])),

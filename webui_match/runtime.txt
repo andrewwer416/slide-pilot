@@ -1,4 +1,4 @@
-# Slide Pilot Match RC8. These definitions and static model resources are part
+# Slide Pilot Match __MATCH_RELEASE__. These definitions and static model resources are part
 # of the Function. No runtime installation, import path changes or external
 # reader server. Only the existing authenticated WebUI gateway sees a prompt.
 from types import SimpleNamespace as _SPNamespace
@@ -258,7 +258,7 @@ async def _sp_check_reader(owner, request, identity, *, live):
             f"Gateway format · {gateway.protocol} · requests {gateway.calls}. No slide or chat history was sent."
         )
     return (
-        "**Slide Pilot Match RC8 · "
+        "**Slide Pilot Match __MATCH_RELEASE__ · "
         + status
         + "**\n\n"
         + "\n".join("- " + line for line in notes)
@@ -381,7 +381,7 @@ async def _sp_read(
     return (
         output
         + f"\n\n<details>\n<summary>High effort · {elapsed:.1f}s</summary>"
-        + "\n\nSlide Pilot Match RC8 · "
+        + "\n\nSlide Pilot Match __MATCH_RELEASE__ · "
         + gateway.protocol
         + " · "
         + method

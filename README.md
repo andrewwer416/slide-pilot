@@ -1,6 +1,6 @@
 # Slide Pilot for Open WebUI
 
-**Folder libraries now include Match RC8 with Slide Pilot 4.3.0rc3.** [Update your existing Pipe](#upgrade-an-existing-folder-pipe) from this checkout using the same package ID.
+**Folder libraries now include Match RC9 with Slide Pilot 4.3.0rc3.** [Update your existing Pipe](#upgrade-an-existing-folder-pipe) from this checkout using the same package ID.
 
 **[Start with Auto](AUTOMATIC.md)**. The importer recovers small captions and paths on eligible slides. The High reader starts with automatic evidence checks and model-selected zoom. No extra tool installation is required. Reimport the originals when you want to refresh the index. [See the measured gains and remaining errors](AUTOMATIC_RESULTS.md).
 
@@ -24,7 +24,9 @@ For debugging only, `Links: Saffron | Juniper` finds named paths in the packaged
 
 ## Upgrade an existing folder Pipe
 
-Both the normal `--folder` build and `--code-only --folder` now include [Slide Pilot Match RC8](webui_match/README.md). For a working folder library, use the current checkout on `main` and the same package ID you used to build the library. Keep a private backup of your Function code and Valve values.
+Both the normal `--folder` build and `--code-only --folder` now include [Slide Pilot Match RC9](webui_match/README.md). For a working folder library, use the current checkout on `main` and the same package ID you used to build the library. Keep a private backup of your Function code and Valve values.
+
+RC9 checks small captions and recovers thin connectors from enlarged edges and local stroke contrast. After saving, **Check reader** should say **Slide Pilot Match RC9**. This update uses the existing folder index and Open WebUI container.
 
 ```sh
 cd ~/slide-pilot

@@ -30,10 +30,10 @@ def _variants(lines):
         x, y = center(line["box"])
         w, h = dimension(line["box"])
         yield (i,), line
-        if line["kind"] == "native":
+        if line["kind"] == "native" or line.get("separate"):
             continue
         for j, other in enumerate(lines):
-            if i == j or other["kind"] == "native":
+            if i == j or other["kind"] == "native" or other.get("separate"):
                 continue
             u, v = center(other["box"])
             ww, hh = dimension(other["box"])
@@ -53,6 +53,31 @@ def _variants(lines):
                         box=list(union([line["box"], other["box"]])),
                     ),
                 )
+
+
+def _caption(row):
+    """Keep a complete printed name when a crop also reads a data field.
+
+    The overview and crop must agree on whole words at one edge of the
+    crop. A partial word, an ordinary extra word or a number in the name
+    is insufficient evidence for shortening it.
+    """
+    text, name = row["text"], row["ref"]
+    words = text.split()
+    n = len(name.split())
+    if row["kind"] == "native" or not n or len(words) <= n + 1:
+        return text
+    if token(row.get("tool", "")) == token(text):
+        return text
+    for span, extra in ((words[:n], words[n:]), (words[-n:], words[:-n])):
+        literal = " ".join(span)
+        if token(literal) != token(name):
+            continue
+        if any(w in ("/", "|", "•", "·", ":") for w in extra) and any(
+            c.isdigit() for w in extra for c in w
+        ):
+            return literal
+    return text
 
 
 def register(labels, readings):
@@ -89,15 +114,15 @@ def register(labels, readings):
             continue
         if used.intersection(ids):
             old = indices.get(ids)
-            if old and score > 0.78:
+            # A fused crop might contain two different inventory entries.
+            # Don't silently mark both as placed in the same position.
+            if old and score > 0.78 and similarity(old, k) > 0.78:
                 ballots[old].update(ballots[k])
                 chosen[k] = None
             continue
         used.update(ids)
         row = dict(v, ref=words[k], match=round(score, 3))
-        p = token(row["text"])
-        if v["kind"] != "native" and len(p) > len(k) * 1.39 and k in p and len(k) >= 4:
-            row["text"] = words[k]
+        row["text"] = _caption(row)
         chosen[k] = row
         indices[ids] = k
     entries = []

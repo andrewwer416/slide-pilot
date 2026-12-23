@@ -1,6 +1,5 @@
 """Deterministic answer and visual receipts, with no final synthesis call."""
 
-import html
 import re
 
 from .proof import display
@@ -17,7 +16,11 @@ STATUSES = {
 
 def escape(s):
     s = " ".join(str(s).split())
-    return re.sub(r"([\\|*_`\[\]~])", r"\\\1", html.escape(s, quote=False))
+    # WebUI receives Markdown. A literal ampersand in a part number is
+    # already safe. Protect actual entity syntax and untrusted markup.
+    s = re.sub(r"&(?=(?:#(?:[xX][\da-fA-F]+|\d+)|[A-Za-z]\w*);)", "&amp;", s)
+    s = s.replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"([\\|*_`\[\]~])", r"\\\1", s)
 
 
 def answer(result):
