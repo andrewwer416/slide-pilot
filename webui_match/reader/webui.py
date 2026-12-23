@@ -112,6 +112,9 @@ async def respond(
             session = client()
             with sources.open(row) as stream:
                 page = page_type(row["deck"], stream, row["page"], row["source"])
+                # The measured words belong to this digest-checked page only.
+                # They are internal crop proposals and never become a prompt.
+                page.ocr_boxes = row.get("ocr_boxes")
                 result = process(page, question, session)
             result.update(slide=row["slide"])
             count = len(selector.calls) + len(session.calls)
@@ -134,6 +137,21 @@ async def respond(
                 units(count, "visual observation"),
                 units(len(links), "measured pair"),
             ]
+            lines = result.get("lines", [])
+            gradient = [row for row in lines if row.get("gradient")]
+            if gradient:
+                details.append(units(len(gradient), "label") + " on a gradient")
+                near = sum(bool(row.get("approaches")) for row in gradient)
+                if near:
+                    details.append(f"{near} near incoming strokes")
+            separated = sum(bool(row.get("separate")) for row in lines)
+            corrected = sum(row.get("discovery") == "verified extent" for row in lines)
+            if separated:
+                details.append(units(separated, "caption") + " separated")
+            if corrected:
+                details.append(
+                    units(corrected, "name") + " verified from the printed letters"
+                )
             if fine:
                 details.append(
                     units(fine, "pair")

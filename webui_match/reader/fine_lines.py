@@ -11,9 +11,18 @@ from math import dist
 import cv2
 import numpy as np
 
-from . import anchors, geometry, linear_strokes, proof, section
+from . import (
+    anchors,
+    band_routes,
+    caption_strips,
+    geometry,
+    linear_strokes,
+    proof,
+    section,
+    terminal_surfaces,
+)
 from .inventory import token
-from .labels import box_dist, dimension
+from .labels import box_dist, center, dimension
 
 
 def ridges(rgb, radius):
@@ -57,32 +66,84 @@ def clean(binary, blocked):
     return good[index].astype(np.uint8)
 
 
-def contact(tip, objects, lines, bound):
+def _readable(line):
+    if line.get("role") == "annotation" or not line.get("text"):
+        return False
+    if line.get("kind") == "native":
+        return True
+    return token(line["text"]) in (
+        token(line.get("ref", "")),
+        token(line.get("tool", "")),
+    )
+
+
+def contact(tip, objects, lines, bound, *, elbow=False):
     """Require a nearby, unambiguous owner, even on a repeated grid."""
     if tip.get("interior"):
         return
     pick = anchors.nearest(tip, objects, lines, bound)
-    if not pick or pick["cost"] > 26 or pick["margin"] < 7:
+    if elbow:
+        if tip.get("terminal_surface"):
+            owner, _ = tip["terminal_surface"]
+            if pick and pick["label"] != owner and pick["margin"] >= 7:
+                return
+            if _readable(lines[owner]):
+                return owner, None
+            return
+        sites = [
+            i for i, r in enumerate(lines) if caption_strips.contact(tip, r, lines)
+        ]
+        if len(sites) == 1:
+            # A large mask can swallow the approach entirely. The local
+            # rim and independently traced shaft still have to agree.
+            if pick and pick["label"] != sites[0] and pick["margin"] >= 7:
+                return
+            if _readable(lines[sites[0]]):
+                return sites[0], None
+            return
+    if not pick or pick["margin"] < 7:
         return
     line = lines[pick["label"]]
-    if line.get("role") == "annotation" or not line.get("text"):
+    if not _readable(line):
         return
-    if line.get("kind") != "native" and token(line.get("ref", "")) != token(
-        line["text"]
-    ):
-        if token(line.get("tool", "")) != token(line["text"]):
-            return
+    if pick["cost"] <= 40 and caption_strips.contact(tip, line, lines):
+        return pick["label"], None
     card = pick["card"]
     if card is not None:
         b = objects[card]["box"]
         # A horizontal rule that skims a corner can appear to arrive
         # after masking the panel. Its tangent must enter the outline.
         inward = next((depth for index, _, depth, _ in tip["near"] if index == card), 0)
-        if box_dist(b, tip["xy"]) > 15 or inward < 3:
+        # A picture may contain transparent margins. For a verified
+        # two-turn route, require the end to point through the picture's
+        # center, with the printed caption directly behind it.
+        x, y = tip["xy"]
+        w, h = dimension(b)
+        dx, dy = tip["axis"]
+        caption = center(line["box"])
+        inset = (
+            elbow
+            and pick["margin"] >= 16
+            and inward >= 8
+            and abs(dy) > 0.95
+            and 22 <= w <= 180
+            and 22 <= h <= 180
+            and abs(x - center(b)[0]) <= w * 0.25
+            and abs(x - caption[0]) <= w * 0.36
+            and (y - caption[1]) * dy > 0
+            and box_dist(b, caption) <= h
+        )
+        if (
+            pick["cost"] > (32 if inset else 26)
+            or box_dist(b, tip["xy"]) > (min(24, 0.45 * h) if inset else 15)
+            or inward < 3
+        ):
             return
     else:
         b = line["box"]
-        if box_dist(b, tip["xy"]) > min(30, max(14, 1.15 * dimension(b)[1])):
+        if pick["cost"] > 26 or box_dist(b, tip["xy"]) > min(
+            30, max(14, 1.15 * dimension(b)[1])
+        ):
             return
     return pick["label"], card
 
@@ -109,7 +170,8 @@ def anchored(paths, lines, objects, network):
         ):
             continue
         tips = path["ends"]
-        contacts = [contact(tip, objects, lines, bound) for tip in tips]
+        elbow = path.get("band_elbow", False)
+        contacts = [contact(tip, objects, lines, bound, elbow=elbow) for tip in tips]
         if not all(contacts):
             continue
         (a, i), (b, j) = contacts
@@ -133,12 +195,19 @@ def anchored(paths, lines, objects, network):
         route = proof.route(dict(ends=ends, path=path["edges"]))
         if not route or max(dist(route[k], ends[k]) for k in (0, -1)) > 3:
             continue
+        surfaces = [objects[k]["box"] if k is not None else None for k in (i, j)]
+        if elbow:
+            for n, label in enumerate((a, b)):
+                if tips[n].get("terminal_surface"):
+                    surfaces[n] = tips[n]["terminal_surface"][1]
+                elif caption_strips.contact(tips[n], lines[label], lines):
+                    surfaces[n] = lines[label]["strip"]
         yield dict(
             a=a,
             b=b,
             ends=ends,
             path=[route],
-            surfaces=[objects[k]["box"] if k is not None else None for k in (i, j)],
+            surfaces=surfaces,
         )
 
 
@@ -205,6 +274,20 @@ def confirmed(page, rgb, layers, lines, objects, network):
         )
 
     faint = edge_map(13)
+    elbows = list(band_routes.proposals(rgb, lines, faint, layers[1]))
+    if elbows:
+        for row in anchored(elbows, lines, objects, network):
+            path = row["path"][0]
+            if not (proof.walkable(row) and continuous(rgb, path)):
+                continue
+            if section.shared_run(rgb, path) or section.rejection(rgb, row):
+                continue
+            yield dict(
+                row,
+                reason="matched",
+                stage="fine stroke",
+                support=["enlarged edges", "color ridge", "band elbow"],
+            )
     # The faint pass follows hairlines. Higher thresholds separate the
     # core of a compressed stroke from the rings alongside an elbow.
     for low, threshold in ((50, 25), (26, 14), (13, 6)):
@@ -401,16 +484,43 @@ def recover(page, rgb, layers, lines, objects, rows, *, network=False, prior=())
         )
 
     missing = {r["a"]: i for i, r in enumerate(rows) if eligible(r)}
+    interior = {} if network else terminal_surfaces.interior_breaks(rgb, lines, rows)
+    missing.update({r["a"]: i for i, r in enumerate(rows) if r["a"] in interior})
+    short = (
+        {}
+        if network
+        else {
+            r["a"]: i for i, r in enumerate(rows) if band_routes.short_of_band(r, lines)
+        }
+    )
     forks = [] if network else [i for i, r in enumerate(rows) if r.get("unmarked_fork")]
+    bends = (
+        {}
+        if network
+        else {
+            r["a"]: i
+            for i, r in enumerate(rows)
+            if r.get("stage") == "bend" and r.get("b") is not None
+        }
+    )
     if network and len(linked) == len(lines):
         return
-    if not network and not (missing or forks):
+    if not network and not (
+        missing
+        or forks
+        or short
+        or any(band_routes.skewed(rows[i]) for i in bends.values())
+    ):
         return
     found = defaultdict(list)
     straight = defaultdict(dict)
     previous = {r["a"]: {p["b"] for p in r["alternatives"]} for r in prior}
     for row in confirmed(page, rgb, layers, lines, objects, network):
         a, b = row["a"], row["b"]
+        if a in interior and (
+            "band elbow" not in row["support"] or row["surfaces"][0] != interior[a]
+        ):
+            continue
         ruling = (
             not network
             and a in missing
@@ -423,15 +533,28 @@ def recover(page, rgb, layers, lines, objects, rows, *, network=False, prior=())
         if network:
             if a not in linked or b not in linked:
                 found[a, b].append(row)
+        elif (
+            a in short
+            and "band elbow" in row["support"]
+            and band_routes.extends(rows[short[a]], row, lines)
+        ):
+            found[a].append(row)
+        elif (
+            a in bends
+            and "band elbow" in row["support"]
+            and band_routes.refines(rows[bends[a]], row)
+        ):
+            found[a].append(row)
         elif a in missing and not (previous.get(a, set()) - {b}):
             found[a].append(row)
+    positions = {**missing, **short, **bends}
     for k, choices in found.items():
         if len({r["b"] for r in choices}) != 1:
             continue
         if network:
             rows.append(choices[0])
         else:
-            rows[missing[k]] = choices[0]
+            rows[positions[k]] = choices[0]
     for i in forks:
         row = rows[i]
         choices = straight[row["a"]]

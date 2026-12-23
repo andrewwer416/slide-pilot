@@ -16,10 +16,12 @@ from . import (
     choose,
     collective,
     decide,
+    direct,
     inspect_turn,
     printmap,
     recover,
     router,
+    short_marks,
     snap,
     staged,
     walk,
@@ -118,8 +120,10 @@ def witness(p, swap=False):
         ends=endpoints,
         path=[path],
         support=[kind],
-        intermittent=kind in ("dot", "dash"),
+        intermittent=kind in ("dot", "dash", "shared marks"),
     )
+    if kind == "shared marks":
+        row.update(shared_parent=True)
     if p.get("agreement"):
         row["measurements"] = p["agreement"]
         row["channels"] = p.get("checks", [])
@@ -148,6 +152,10 @@ def resolve(old, current, backup, evidence):
     decision, plan = choose.select(old, current, backup, evidence)
     if plan is None:
         return old
+    return _result(old, decision, plan, evidence)
+
+
+def _result(old, decision, plan, evidence):
     facts = plan["spec"]
     lines = []
     for item in facts["sites"]:
@@ -242,6 +250,7 @@ def resolve(old, current, backup, evidence):
         )
     if (
         old.get("incomplete")
+        or plan.get("incomplete")
         or unresolved
         or plan.get("withheld")
         or facts.get("unread")
@@ -294,7 +303,19 @@ def second_pass(result, rgb):
         updated, _ = choice.propose(rgb, spec, objects)
         current = measure(rgb, updated, question, multiple=True)
         if choose.accounts(result, current):
+            if not choose.positive_red(question):
+                extended = direct.verify(rgb, current, backup, relation(question))
+                if extended is not current and choose.accounts(result, extended):
+                    current = extended
             details = checks.inspect(rgb, result, current)
+        if (
+            not current["paths"]
+            and not backup["paths"]
+            and relation(question) == "lineage"
+        ):
+            shared = short_marks.branches(rgb, spec, result)
+            if shared and choose.accounts(result, shared):
+                return _result(result, "shared dotted branches", shared, [])
     final = resolve(result, current, backup, details)
     if final is result and details:
         # The original answer still supplies the evidence. Do not imply

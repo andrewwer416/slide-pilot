@@ -1,10 +1,10 @@
-# Slide Pilot Match __MATCH_RELEASE__. These definitions and static model resources are part
-# of the Function. No runtime installation, import path changes or external
-# reader server. Only the existing authenticated WebUI gateway sees a prompt.
+# Slide Pilot Match __MATCH_RELEASE__. Models are either embedded or read from
+# one local, disabled data record. Only the authenticated gateway sees a prompt.
 from types import SimpleNamespace as _SPNamespace
 
 _SP_READING = threading.BoundedSemaphore(1)
 _SP_STARTUP = threading.RLock()
+_SP_PACK = _SPNamespace(lock=asyncio.Lock(), revision=None, files={})
 _SP_UNAVAILABLE = (
     "The local diagram reader is unavailable. No matches returned. "
     "An approved administrator can send Check reader in this chat."
@@ -28,7 +28,17 @@ def _sp_asset(name):
     # Fixed names and digests are supplied by the Function, never a user prompt.
     if name not in _SP_ASSETS:
         raise _SPAssetError("Unknown reader asset")
-    digest, length, blob = _SP_ASSETS[name]
+    blob = _SP_ASSETS[name][2]
+    if blob is None:
+        try:
+            return _SP_PACK.files[name]
+        except KeyError:
+            raise _SPAssetError(name) from None
+    return _sp_decode(name, blob)
+
+
+def _sp_decode(name, blob):
+    digest, length, _ = _SP_ASSETS[name]
     try:
         inflater = zlib.decompressobj()
         raw = inflater.decompress(base64.b64decode(blob, validate=True), length + 1)
@@ -39,6 +49,82 @@ def _sp_asset(name):
     if len(raw) != length or hashlib.sha256(raw).hexdigest() != digest:
         raise _SPAssetError(name)
     return raw
+
+
+def _sp_unpack(content):
+    """Parse data comments only, without importing the companion or running code."""
+    limit = sum(size for _, size, _ in _SP_ASSETS.values()) * 3 // 2 + 65536
+    if not isinstance(content, str) or len(content) > limit or not content.isascii():
+        raise _SPAssetError("Invalid model pack")
+    # Bound the number of list entries before splitting a large import.
+    if content.count("\n") > limit // 4096 + _SP_MODEL_HEADER.count("\n") + 64:
+        raise _SPAssetError("Invalid model pack")
+    lines = iter(content.replace("\r\n", "\n").split("\n"))
+    for expected in _SP_MODEL_HEADER.splitlines():
+        if next(lines, None) != expected:
+            raise _SPAssetError("Invalid model header")
+    files = {}
+    for name, (_, size, _) in _SP_ASSETS.items():
+        if next(lines, None) != "# " + name:
+            raise _SPAssetError(name)
+        chunks = []
+        for line in lines:
+            if line == "# end":
+                break
+            if (
+                not line.startswith("# ")
+                or not 2 < len(line) <= 4098
+                or len(chunks) > size * 3 // 8192 + 1
+            ):
+                raise _SPAssetError(name)
+            chunks.append(line[2:])
+        else:
+            raise _SPAssetError(name)
+        files[name] = _sp_decode(name, "".join(chunks))
+    if any(line.strip() for line in lines):
+        raise _SPAssetError("Unexpected model data")
+    return files
+
+
+async def _sp_prepare_models(*, refresh=False):
+    """Load the pinned bundle once per revision. An admin check always revalidates."""
+    if not _SP_MODEL_ID:
+        return ""
+    async with _SP_PACK.lock:
+        try:
+            if not refresh and _SP_PACK.revision:
+                if await library_revision(_SP_MODEL_ID) == _SP_PACK.revision:
+                    return ""
+            _SP_PACK.revision = None
+            import inspect
+
+            from open_webui.models.functions import Functions
+
+            lookup = Functions.get_function_by_id
+            if inspect.iscoroutinefunction(lookup):
+                data = await lookup(_SP_MODEL_ID)
+            else:
+                data = await asyncio.to_thread(lookup, _SP_MODEL_ID)
+                if inspect.isawaitable(data):
+                    data = await data
+            if not data or data.id != _SP_MODEL_ID or data.type != "filter":
+                return (
+                    f"Import {_SP_MODEL_ID}.json in Admin Panel → Functions. "
+                    "Leave it disabled with Global off, then send Check reader again."
+                )
+            if data.is_active or data.is_global:
+                return f"Disable {_SP_MODEL_ID} and turn off Global in Admin Panel → Functions."
+            files = await asyncio.to_thread(_sp_unpack, data.content)
+            _SP_PACK.files = files
+            _SP_PACK.revision = getattr(data, "version_id", None)
+            return ""
+        except _SPAssetError:
+            return (
+                f"Model data failed verification. Replace {_SP_MODEL_ID} with "
+                f"{_SP_MODEL_ID}.json from the same build. Leave it disabled with Global off."
+            )
+        except Exception:
+            return f"Could not read {_SP_MODEL_ID} from Open WebUI. Check the disabled model Function."
 
 
 class _SPResource:
@@ -221,11 +307,15 @@ async def _sp_check_reader(owner, request, identity, *, live):
         notes.append(
             "Choose Auto evidence, keep full-page reading enabled and leave RENDER_URL blank."
         )
-    issue = await asyncio.to_thread(_sp_local_check)
+    issue = await _sp_prepare_models(refresh=True)
+    if not issue:
+        issue = await asyncio.to_thread(_sp_local_check)
     if issue:
         ready = False
         notes.append(issue)
     else:
+        if _SP_MODEL_ID:
+            notes.append(f"Verified local model pack · {_SP_MODEL_ID}")
         notes.append("Local PDF rendering and all seven CPU model files passed.")
         notes.append("The reader selects one slide before diagram analysis.")
     if not live or not ready:
@@ -310,7 +400,7 @@ async def _sp_read(
         check_vision_model(request, model)
         profile = _sp_profile(reader, model)
         timer.stage = "Checking the diagram reader"
-        if await asyncio.to_thread(_sp_support):
+        if await asyncio.to_thread(_sp_support) or await _sp_prepare_models():
             return _SP_UNAVAILABLE
         binding = await asyncio.to_thread(_sp_load, "webui")
         gateway = _sp_gateway(request, user, model, profile, reader)

@@ -175,8 +175,15 @@ def walk(m, p, q):
                 heappush(todo, (d + (14 if dx and dy else 10), (x, y), a))
 
 
-def links(rgb, boxes):
-    mask, bridges = interruptions(paint(rgb, boxes))
+def links(rgb, boxes, *, gray=None):
+    if gray is None:
+        ink = paint(rgb, boxes)
+    else:
+        # A second view of ink on paper for the panel cross-check below.
+        ink = np.uint8(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY) < gray)
+        for x, y, u, v in boxes:
+            ink[max(0, y - 1) : v + 1, max(0, x - 1) : u + 1] = 0
+    mask, bridges = interruptions(ink)
     n, blobs, stats, _ = cv2.connectedComponentsWithStats(mask)
     if n > 8000:
         return []
@@ -187,7 +194,11 @@ def links(rgb, boxes):
             continue
         if len(set(i for i, p, head in ends)) < len(ends):
             continue
-        if len(ends) > 2 and sum(head for i, p, head in ends) != 1:
+        heads = sum(head for i, p, head in ends)
+        if gray is not None:
+            if len(ends) > 3 or heads != len(ends) - 1:
+                continue
+        elif len(ends) > 2 and heads != 1:
             continue
         crop = blobs[y : y + h, x : x + w] == k
         for (i, p, hi), (j, q, hj) in combinations(ends, 2):
@@ -228,8 +239,46 @@ def links(rgb, boxes):
             ]
             if here:
                 row.update(bridges=here)
+            if gray is not None:
+                row.update(
+                    component=sorted(i for i, _, _ in ends),
+                    support=["side contacts", "flared tip"],
+                )
             readings.append(row)
     return readings
+
+
+def annotated(rgb, boxes):
+    """Verify both arms of a decision with short labels interrupting its lines.
+
+    Only compare contacts in the centers of panel sides. A T with
+    two arrowheads offers two paths from the stem. It does not offer
+    a third path from one arrowhead to the other.
+    """
+
+    def measure(level):
+        rows = links(rgb, boxes, gray=level)
+        lookup = {(e["a"], e["b"]): e for e in rows}
+        return lookup if len(lookup) == len(rows) else {}
+
+    first = measure(132)
+    if not any(v.get("bridges") and len(v["component"]) == 3 for v in first.values()):
+        return {}
+    second = measure(182)
+    stable = {}
+    for k in first.keys() & second.keys():
+        a, b = first[k], second[k]
+        if a["component"] != b["component"] or a["flares"] != b["flares"]:
+            continue
+        if max(map(dist, a["ends"], b["ends"])) > 4:
+            continue
+        left, right = a.get("bridges", []), b.get("bridges", [])
+        if len(left) != len(right) or len(left) > 1:
+            continue
+        if left and max(map(dist, left[0]["ends"], right[0]["ends"])) > 4:
+            continue
+        stable[k] = a
+    return stable
 
 
 def first_lines(rgb, box):

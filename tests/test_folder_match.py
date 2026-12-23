@@ -29,9 +29,17 @@ def reply(text='{"color":"blue"}', finish="stop"):
     return dict(choices=[dict(message=dict(content=text), finish_reason=finish)])
 
 
-def thin_diagram():
+def thin_diagram(gradient=False):
     """Adjacent names with individual glyph bounds and six narrow paths."""
-    marks = ["0.03 0.09 0.2 rg 0.15 0.31 0.5 RG 0.42 w"]
+    marks = []
+    if gradient:
+        # A single continuous background behind six separate names.
+        for x in range(0, 1680, 4):
+            t = x / 1680
+            marks.append(
+                f"{0.20 + 0.76 * t:.3f} {0.43 + 0.51 * t:.3f} {0.85 - 0.52 * t:.3f} rg {x} 684 4 90 re f"
+            )
+    marks.append("0.03 0.09 0.2 rg 0.15 0.31 0.5 RG 0.42 w")
     for x, item, dx, dest, offset in (
         (140, "Greenhouse", 98, "3&4", 31),
         (455, "Clover", 51, "Lot 6", 40),
@@ -44,7 +52,7 @@ def thin_diagram():
             [
                 f"BT /F1 35 Tf {x - dx} 715 Td ({item}) Tj ET",
                 f"BT /F1 35 Tf {x - offset} 165 Td ({dest}) Tj ET",
-                f"{x} 703 m {x} 202 l S",
+                f"{x} {684 if gradient else 703} m {x} 202 l S",
             ]
         )
     stream = "\n".join(marks).encode()
@@ -443,6 +451,94 @@ class FolderUpgradeTests(unittest.IsolatedAsyncioTestCase):
                 module.Pipe()
             del source
             cls.module = module
+            update = data / "packages/ops_9_update"
+            expected_id = build.model_id(build.HERE)
+            model_json = update / (expected_id + ".json")
+            small = update / "ops_9.py"
+            testcase.assertEqual(set(update.iterdir()), {model_json, small})
+            testcase.assertLess(small.stat().st_size, file.stat().st_size // 5)
+            [models] = json.loads(model_json.read_bytes())
+            testcase.assertEqual(models["type"], "filter")
+            testcase.assertEqual(models["id"], expected_id)
+            testcase.assertFalse(models["is_active"] or models["is_global"])
+            testcase.assertNotIn("private index stays intact", models["content"])
+            testcase.assertIn("Apache-2.0.txt", models["content"])
+            cls.models = models
+            compact = ModuleType("folder_compact")
+            with patch.dict(sys.modules, {compact.__name__: compact}):
+                exec(
+                    compile(
+                        small.read_bytes(),
+                        small.name,
+                        "exec",
+                        flags=__future__.annotations.compiler_flag,
+                    ),
+                    vars(compact),
+                )
+                compact.Pipe()
+            testcase.assertEqual(compact.FOLDER_ID, module.FOLDER_ID)
+            testcase.assertEqual(compact._SP_MODEL_ID, expected_id)
+            testcase.assertFalse(module._SP_MODEL_ID)
+            testcase.assertEqual(compact._SP_ASSETS.keys(), module._SP_ASSETS.keys())
+            testcase.assertTrue(
+                all(blob is None for _, _, blob in compact._SP_ASSETS.values())
+            )
+            testcase.assertFalse(compact._SP_PACK.files)
+            cls.compact = compact
+
+    async def test_compact_reader_checks_disabled_record_and_caches_by_revision(self):
+        m = self.compact
+        record = SimpleNamespace(**self.models, version_id="v1")
+        fetch = AsyncMock(return_value=None)
+        functions = SimpleNamespace(Functions=SimpleNamespace(get_function_by_id=fetch))
+        state = SimpleNamespace(lock=asyncio.Lock(), revision=None, files={})
+        with (
+            patch.dict(sys.modules, {"open_webui.models.functions": functions}),
+            patch.object(m, "_SP_PACK", state),
+            patch.object(
+                m, "library_revision", AsyncMock(return_value="v1")
+            ) as revision,
+        ):
+            self.assertIn(record.id + ".json", await m._sp_prepare_models())
+            fetch.return_value = record
+            for option in ("is_active", "is_global"):
+                with patch.object(record, option, True):
+                    self.assertIn("Disable", await m._sp_prepare_models())
+            with patch.object(record, "type", "pipe"):
+                self.assertIn("Import", await m._sp_prepare_models())
+            self.assertFalse(state.files)
+            fetch.reset_mock()
+            results = await asyncio.gather(
+                m._sp_prepare_models(), m._sp_prepare_models()
+            )
+            self.assertEqual(results, ["", ""])
+            fetch.assert_awaited_once_with(record.id)
+            revision.assert_awaited_once_with(record.id)
+            for name in m._SP_ASSETS:
+                self.assertEqual(m._sp_asset(name), self.module._sp_asset(name))
+            revision.return_value = "v2"
+            with patch.object(record, "content", record.content[:-200]):
+                self.assertIn("failed verification", await m._sp_prepare_models())
+                self.assertIsNone(state.revision)
+            # Older versions without a cheap revision query reload the validated data.
+            with patch.object(
+                functions.Functions, "get_function_by_id", lambda key: record
+            ):
+                self.assertEqual(await m._sp_prepare_models(refresh=True), "")
+            if find_spec("cv2"):
+                await self.check_caption_read(thin_diagram(), module=m)
+
+    def test_compact_reader_rejects_code_and_unexpected_model_bytes(self):
+        m = self.compact
+        text = self.models["content"]
+        for invalid in ("pass\n" + text, text + "pass\n", "\n" * 100000):
+            with self.assertRaises(m._SPAssetError):
+                m._sp_unpack(invalid)
+        first = next(iter(m._SP_ASSETS))
+        _, size, _ = m._SP_ASSETS[first]
+        with patch.dict(m._SP_ASSETS, {first: ("0" * 64, size, None)}):
+            with self.assertRaises(m._SPAssetError):
+                m._sp_unpack(text)
 
     def test_generation_controls_are_visible_and_saved_zeros_are_preserved(self):
         values = self.module.Pipe.Valves
@@ -720,8 +816,44 @@ class FolderUpgradeTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(find_spec("cv2"), "requires the visual indexing dependencies")
     async def test_packaged_reader_reconciles_disputed_names_before_matching(self):
+        await self.check_caption_read(thin_diagram())
+
+    @unittest.skipUnless(find_spec("cv2"), "requires the visual indexing dependencies")
+    async def test_packaged_reader_checks_merged_labels_on_a_flattened_gradient(self):
         m = self.module
-        data = thin_diagram()
+        with m.render_pdf(thin_diagram(gradient=True), 1, 1680) as img:
+            buf = io.BytesIO()
+            img.convert("RGB").save(buf, format="PDF", quality=96, subsampling=0)
+        for missing in (False, True):
+            with self.subTest(no_transcription=missing):
+                await self.check_caption_read(
+                    buf.getvalue(), flattened=True, missing=missing
+                )
+        # The detector can miss the two words entirely. Keep their ink
+        # and the nearby two-word label, with no fallback index or VLM
+        # transcription to supply the separate names.
+        labels = m._sp_load("labels")
+        discover = labels.discover
+        removed = []
+
+        def omit_adjacent(*args):
+            retained = []
+            for line in discover(*args):
+                x, y, u, v = line["box"]
+                if y <= 218 <= v and (x <= 455 <= u or x <= 575 <= u):
+                    removed.append(line)
+                else:
+                    retained.append(line)
+            return retained
+
+        with patch.object(labels, "discover", omit_adjacent):
+            await self.check_caption_read(buf.getvalue(), flattened=True, missing=True)
+        self.assertTrue(removed)
+
+    async def check_caption_read(
+        self, data, flattened=False, missing=False, module=None
+    ):
+        m = module or self.module
         hit = hashlib.sha256(data).hexdigest()
         calls = []
 
@@ -740,6 +872,41 @@ class FolderUpgradeTests(unittest.IsolatedAsyncioTestCase):
                         ],
                         destinations=["Gate", "Lot 6", "Dock", "Lane", "3&4", "Post"],
                     )
+                )
+            if stage == "transcribe" and flattened:
+                # Simulate a model transcribing the numbered crops using
+                # the packaged CPU reader. Keep the same missing suffix.
+                import numpy as np
+
+                content = payload["messages"][-1]["content"]
+                count = int(content[-1]["text"].split("these ")[1].split()[0])
+                if missing:
+                    return json.dumps({str(i + 1): "?" for i in range(count)})
+                raw = base64.b64decode(content[0]["image_url"]["url"].split(",")[1])
+                with Image.open(io.BytesIO(raw)) as board:
+                    rgb = np.array(board.convert("RGB"))
+                crops = []
+                for i in range(count):
+                    x, y = (i % 3) * 360 + 55, (i // 3) * 124 + 5
+                    v, u = np.where(rgb[y : y + 114, x : x + 300].min(axis=2) < 229)
+                    crops.append(
+                        [
+                            x + int(u.min()),
+                            y + int(v.min()),
+                            x + int(u.max()) + 1,
+                            y + int(v.max()) + 1,
+                        ]
+                        if len(u)
+                        else [x, y, x + 300, y + 114]
+                    )
+                words = m._sp_load("scene.printmap").read(rgb, crops, 0, 0)
+                return json.dumps(
+                    {
+                        str(i): "Greenh"
+                        if word.lower().startswith("green")
+                        else word or "?"
+                        for i, (word, _) in enumerate(words, 1)
+                    }
                 )
             self.assertEqual(stage, "describe")
             return json.dumps(
@@ -777,7 +944,171 @@ class FolderUpgradeTests(unittest.IsolatedAsyncioTestCase):
             "Lake View | Gate",
         ):
             self.assertIn("| " + pair + " |", result)
+        if flattened:
+            self.assertIn("transcribe", calls)
+            self.assertIn("6 labels on a gradient", status)
+            self.assertIn("captions separated", status)
         self.assertNotIn("&amp;", result)
+
+    @unittest.skipUnless(find_spec("cv2"), "requires the visual indexing dependencies")
+    def test_inner_table_cell_does_not_replace_a_visible_task_card(self):
+        import cv2
+        import numpy as np
+
+        choose = self.module._sp_load("scene.choice")
+        rgb = np.full((265, 660, 3), 235, np.uint8)
+        sites = []
+        for x in (25, 180, 330, 485):
+            box = [x, 64, x + 128, 196]
+            cv2.rectangle(rgb, box[:2], box[2:], (20, 30, 60), 2)
+            sites.append(
+                dict(kind="panel", box=box, source=dict(box=[x + 5, 111, x + 99, 133]))
+            )
+        cell = dict(kind="panel", box=[74, 138, 95, 160])
+        cv2.rectangle(rgb, cell["box"][:2], cell["box"][2:], (20, 30, 60), 2)
+        self.assertTrue(choose._interior_cell(rgb, sites[0], cell, sites))
+        self.assertFalse(choose._interior_cell(rgb, sites[0], cell, sites[:3]))
+        self.assertFalse(
+            choose._interior_cell(
+                rgb, sites[0], dict(cell, box=[160, 138, 175, 160]), sites
+            )
+        )
+        rgb[:, 20:29] = 235
+        self.assertFalse(choose._interior_cell(rgb, sites[0], cell, sites))
+
+    @unittest.skipUnless(find_spec("cv2"), "requires the visual indexing dependencies")
+    def test_straight_additions_require_two_outlines_and_the_original_pixels(self):
+        import cv2
+        import numpy as np
+
+        direct = self.module._sp_load("scene.direct")
+        rgb = np.full((268, 785, 3), 246, np.uint8)
+        sites = []
+        for x, label in zip((25, 312, 601), ("Larch", "Iris", "Juniper")):
+            box = [x, 78, x + 114, 181]
+            sites.append(dict(box=box, label=label, kind="panel"))
+            cv2.rectangle(rgb, box[:2], box[2:], (31, 32, 34), 2)
+        for x, y in ((139, 312), (426, 601)):
+            cv2.line(rgb, (x, 128), (y, 128), (24, 32, 32), 4)
+        first = dict(i=0, j=1, method="continuity", path=[[143, 128], [308, 128]])
+        extra = dict(
+            i=1,
+            j=2,
+            path=[[429, 128], [598, 128]],
+            method="line",
+            spacing=[0, 0],
+            contrast=214,
+            coverage=1.0,
+            unobserved=0,
+        )
+        spec = dict(sites=sites, unread=[])
+        current = dict(spec=spec, paths=[first], traces=[first])
+        before = [
+            dict(s, box=[s["box"][0] + 3, 80, s["box"][2] - 3, 179]) for s in sites
+        ]
+        backup = dict(spec=dict(sites=before, unread=[]), paths=[first, extra])
+        checked = direct.verify(rgb, current, backup, "generic")
+        self.assertEqual(len(checked["paths"]), 2)
+        self.assertEqual(len(current["paths"]), 1)
+        self.assertIs(direct.verify(rgb, current, backup, "lineage"), current)
+        before[1]["box"][0] += 48
+        self.assertIs(direct.verify(rgb, current, backup, "generic"), current)
+        before[1]["box"][0] -= 48
+        rgb[107:149, 492:526] = 246
+        self.assertIs(direct.verify(rgb, current, backup, "generic"), current)
+
+        rgb[112:146, 430:598] = 246
+        dots = [[x, 128] for x in range(441, 600, 12)]
+        for pt in dots:
+            cv2.circle(rgb, pt, 2, (31, 34, 32), -1)
+        dotted = dict(
+            i=1,
+            j=2,
+            method="dot",
+            dots=len(dots),
+            pitch=12,
+            path=dots,
+            spacing=[15, 4],
+            rate=0.8,
+        )
+        backup["paths"] = [first, dotted]
+        self.assertEqual(
+            len(direct.verify(rgb, current, backup, "generic")["paths"]), 2
+        )
+        rgb[112:146, 450:585] = 246
+        self.assertIs(direct.verify(rgb, current, backup, "generic"), current)
+
+    @unittest.skipUnless(find_spec("cv2"), "requires the visual indexing dependencies")
+    def test_including_a_dotted_connection_is_distinct_from_selecting_it(self):
+        choose = self.module._sp_load("scene.choose")
+
+        def applies(question):
+            return choose.applicable(
+                dict(request="network", state="network", question=question)
+            )
+
+        self.assertTrue(applies("List all connections including the dotted arrow."))
+        self.assertTrue(applies("List all pairs. Include both solid and dashed lines."))
+        self.assertFalse(applies("List only the dotted connection."))
+        self.assertFalse(applies("Only include the dashed lines."))
+        self.assertFalse(applies("Do not include the dotted arrows."))
+        self.assertFalse(
+            applies("List all outgoing connections including the dotted arrow.")
+        )
+
+    @unittest.skipUnless(find_spec("cv2"), "requires the visual indexing dependencies")
+    def test_shared_branches_need_the_markers_and_two_illustrated_rows(self):
+        import cv2
+        import numpy as np
+
+        scene = self.module._sp_load("scene.reader")
+        rgb = np.full((700, 1090, 3), [246, 242, 238], np.uint8)
+        sites = []
+        paint = (125, 99, 128)
+        for bottom in (266, 592):
+            for x in (56, 312, 568, 824):
+                box = [x, bottom - 70, x + 200, bottom]
+                sites.append(dict(box=box, label=str(len(sites) + 1), kind="panel"))
+                cv2.rectangle(rgb, box[:2], box[2:], (38, 32, 38), -1)
+                cv2.rectangle(
+                    rgb,
+                    (x + 3, bottom - 67),
+                    (x + 197, bottom - 3),
+                    (237, 239, 239),
+                    -1,
+                )
+                cv2.ellipse(
+                    rgb,
+                    (x + 100, bottom - 172),
+                    (71, 100),
+                    0,
+                    0,
+                    360,
+                    (98, 159, 130),
+                    -1,
+                )
+        for p in (14, 28, 42):
+            for x in (256, 768):
+                cv2.rectangle(rgb, (x + p - 3, 246), (x + p + 3, 250), paint, -1)
+            for x in (156, 412, 668, 924):
+                cv2.rectangle(rgb, (x - 2, 263 + p), (x + 2, 269 + p), paint, -1)
+        spec = dict(sites=sites, unread=[])
+
+        def edges(question):
+            plan = scene.short_marks.branches(
+                rgb, spec, dict(question=question, pairs=[])
+            )
+            return {(p["i"], p["j"]) for p in (plan or {}).get("paths", [])}
+
+        q = "Include both parents."
+        full = {(i, j + 4) for i in range(4) for j in range(4) if i // 2 == j // 2}
+        self.assertEqual(edges(q), full)
+        self.assertFalse(edges("Do not include both parents."))
+        self.assertFalse(edges("List every direct link."))
+        rgb[284:316, 405:421] = [246, 242, 238]
+        self.assertEqual(edges(q), full - {(0, 5), (1, 5)})
+        rgb[236:254, 258:302] = [246, 242, 238]
+        self.assertFalse(edges(q))
 
     def test_inventory_is_pinned_and_split_builds_stay_independent(self):
         with tempfile.TemporaryDirectory() as directory:

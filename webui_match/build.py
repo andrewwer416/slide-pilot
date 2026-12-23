@@ -13,7 +13,7 @@ import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-MATCH_RELEASE = "RC9"
+MATCH_RELEASE = "RC10"
 READER = "match_reader."
 NOTES = ("NOTICE.txt", "Apache-2.0.txt")
 
@@ -28,7 +28,7 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def models(root):
+def _inventory(root):
     manifest = json.loads((root / "models.json").read_bytes())
     folder = root / "weights"
     expected = {
@@ -46,29 +46,85 @@ def models(root):
         (folder / name).is_file() for name in expected
     ):
         raise ValueError("Unexpected model inventory")
-    lines = [
-        "# Data only. No Python is loaded from the following resources.",
-        "_SP_ASSETS = {",
-    ]
+    return manifest
+
+
+def model_id(root):
+    """The installed data can survive changes to the Pipe, release and folder ID."""
+    manifest = dict(format=1, files=_inventory(root))
+    version = sha(json.dumps(manifest, sort_keys=True).encode())[:16]
+    return "slide_pilot_models_" + version
+
+
+def _resources(root):
+    manifest = _inventory(root)
     for name, digest in sorted(manifest.items()):
-        raw = (folder / name).read_bytes()
+        raw = (root / "weights" / name).read_bytes()
         if sha(raw) != digest:
             raise ValueError(
                 f"Reader asset {name} failed verification. Restore the original file."
             )
-        if name in NOTES:
-            continue
-        lines.append(f"    {name!r}: ({digest!r}, {len(raw)},")
-        blob = base64.b64encode(zlib.compress(raw, 6)).decode("ascii")
-        for offset in range(0, len(blob), 4096):
-            lines.append("        b'" + blob[offset : offset + 4096] + "'")
-        lines[-1] += "),"
-    lines.append("}")
+        if name not in NOTES:
+            yield name, digest, raw
+
+
+def _chunks(raw):
+    blob = base64.b64encode(zlib.compress(raw, 6)).decode("ascii")
+    for offset in range(0, len(blob), 4096):
+        yield blob[offset : offset + 4096]
+
+
+def _notices(root):
+    lines = []
     for name in NOTES:
         lines.append("# " + name)
         lines.extend(
-            "# " + t for t in (folder / name).read_text(encoding="utf8").splitlines()
+            ("# " + t).rstrip()
+            for t in (root / "weights" / name).read_text(encoding="utf8").splitlines()
         )
+    return "\n".join(lines)
+
+
+def model_header(root, identifier):
+    return (
+        '"""\ntitle: Slide Pilot Reader Models\n'
+        "description: Static model data for Slide Pilot. Leave disabled.\n"
+        'version: 1.0.0\n"""\n\n'
+        "class Filter:\n    pass\n\n"
+        f"# {identifier}\n{_notices(root)}\n"
+    )
+
+
+def companion(root):
+    """One inert, shareable record. Its payload consists entirely of comments."""
+    identifier = model_id(root)
+    lines = [model_header(root, identifier).rstrip()]
+    for name, _, raw in _resources(root):
+        lines.append("# " + name)
+        lines.extend("# " + piece for piece in _chunks(raw))
+        lines.append("# end")
+    return identifier, "\n".join(lines) + "\n"
+
+
+def models(root, *, separate=False):
+    identifier = model_id(root) if separate else ""
+    lines = [
+        "# Fixed names and digests. Only verified bytes go to the CPU reader.",
+        f"_SP_MODEL_ID = {identifier!r}",
+        f"_SP_MODEL_HEADER = {model_header(root, identifier) if separate else ''!r}",
+        "_SP_ASSETS = {",
+    ]
+    for name, digest, raw in _resources(root):
+        if separate:
+            lines.append(f"    {name!r}: ({digest!r}, {len(raw)}, None),")
+            continue
+        lines.append(f"    {name!r}: ({digest!r}, {len(raw)},")
+        for chunk in _chunks(raw):
+            lines.append("        b'" + chunk + "'")
+        lines[-1] += "),"
+    lines.append("}")
+    if not separate:
+        lines.append(_notices(root))
     return "\n".join(lines)
 
 
@@ -221,10 +277,15 @@ def factories(root):
     return "\n\n".join(pieces)
 
 
-def integrate(code):
+def integrate(code, *, separate=False):
     code = replace_once(
         code, "title: Slide Pilot\n", f"title: Slide Pilot · Match {MATCH_RELEASE}\n"
     )
     runtime = (HERE / "runtime.txt").read_text(encoding="utf8")
     runtime = runtime.replace("__MATCH_RELEASE__", MATCH_RELEASE)
-    return "\n\n".join((code, runtime, factories(HERE / "reader"), models(HERE))) + "\n"
+    return (
+        "\n\n".join(
+            (code, runtime, factories(HERE / "reader"), models(HERE, separate=separate))
+        )
+        + "\n"
+    )

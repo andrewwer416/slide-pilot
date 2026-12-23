@@ -110,7 +110,7 @@ def snapshot(root, folder=None):
     return result
 
 
-def function_code(data="", data_id="", folder_id=""):
+def function_code(data="", data_id="", folder_id="", *, separate_models=False):
     template = (HERE / "pipe.py").read_text()
     # Inline the shared, reviewed Python source. Deck contents only enter a base64 literal.
     start = template.index("from connector_evidence import")
@@ -137,7 +137,7 @@ def function_code(data="", data_id="", folder_id=""):
     if folder_id:
         from webui_match.build import integrate
 
-        code = integrate(code)
+        code = integrate(code, separate=separate_models)
     compile(code, "slide_pilot.py", "exec")
     return code
 
@@ -334,7 +334,7 @@ def refresh(source):
     return output
 
 
-def write_function(target, name, identifier, code, kind="pipe"):
+def write_function(target, name, identifier, code, kind="pipe", *, model_pack=False):
     import documents
 
     compile(code, "slide_pilot.py", "exec")
@@ -353,7 +353,16 @@ def write_function(target, name, identifier, code, kind="pipe"):
         "created_at": 0,
         "updated_at": 0,
     }
+    if model_pack:
+        obj["meta"]["description"] = (
+            "Local CPU model data for Slide Pilot. Leave disabled with Global off."
+        )
     documents.write_json(target.with_suffix(".json"), [obj])
+    if model_pack:
+        print(
+            f"Created {target.parent.name}/{identifier}.json · {len(code.encode()) / 1048576:.2f} MiB"
+        )
+        return
     documents.atomic(target.with_suffix(".py"), code.encode())
     print(
         f"Created {target.name}.json and .py · {len(code.encode()) / 1048576:.2f} MiB"
@@ -372,6 +381,7 @@ def export_folder(root, target, name, identifier):
     library = snapshot(root, folder)
     library["id"] = identifier
     write_function(target, name, identifier, code)
+    write_update(target, identifier)
     # Publish last. Old indexes and in-flight reads still point at immutable PDFs.
     documents.write_json(folder / "library.json", library)
     print(
@@ -380,12 +390,40 @@ def export_folder(root, target, name, identifier):
     folder_instructions(identifier)
 
 
+def write_update(target, identifier):
+    """Offer a small in-place update alongside the self-contained Function."""
+    import documents
+    from webui_match import build
+
+    folder = target.with_name(identifier + "_update")
+    if folder.is_symlink():
+        raise ValueError("Use a real update directory.")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    model_id, data = build.companion(build.HERE)
+    code = function_code(folder_id=identifier, separate_models=True)
+    write_function(
+        folder / model_id,
+        "Slide Pilot Reader Models " + model_id.rsplit("_", 1)[1],
+        model_id,
+        data,
+        "filter",
+        model_pack=True,
+    )
+    documents.atomic(folder / (identifier + ".py"), code.encode())
+    print(
+        f"Created {folder.name}/{identifier}.py · {len(code.encode()) / 1048576:.2f} MiB"
+    )
+
+
 def folder_instructions(identifier):
-    from webui_match.build import MATCH_RELEASE
+    from webui_match.build import HERE, MATCH_RELEASE, model_id
 
     print(
-        f"Match {MATCH_RELEASE} included. For an existing chat Pipe, edit it in Admin Panel → Functions "
-        f"and paste the contents of {identifier}.py. Keep the same ID and Valves. "
+        f"Match {MATCH_RELEASE} included. For a small update open {identifier}_update/ in data/packages/.\n"
+        f"1. In Admin Panel → Functions, import {model_id(HERE)}.json once. Leave it disabled with Global off. "
+        "Skip this step if that exact model ID is installed.\n"
+        f"2. Edit the existing chat Pipe. Paste {identifier}_update/{identifier}.py and save. Keep the same ID and Valves.\n"
+        f"The original {identifier}.py still contains all models for a single-file update. "
         f"Use {identifier}.json only for a new installation."
     )
     print(
@@ -425,7 +463,7 @@ def main():
     parser.add_argument(
         "--code-only",
         action="store_true",
-        help="Write only the chat Pipe. Use the original --id and include --folder for folder libraries.",
+        help="Update Function files without rebuilding the library. Use the original --id and include --folder for folder libraries.",
     )
     parser.add_argument(
         "--hybrid",
@@ -549,6 +587,7 @@ def main():
             else function_code("", identifier + "_data"),
         )
         if args.folder:
+            write_update(root / identifier, identifier)
             print("Code only. The existing library was left unchanged.")
             folder_instructions(identifier)
         return

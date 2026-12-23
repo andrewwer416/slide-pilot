@@ -111,13 +111,18 @@ def applicable(old):
     text = old["question"]
     # Including dashed strokes in a request for all connections is
     # inclusive. A request to isolate them is a constraint.
-    text = re.sub(
-        r"\b(?:include|including) (?:the |both |all )?(?:(?:solid|dotted|dashed) and )?"
-        r"(?:solid|dashed|dotted) (?:lines|arrows|connections|strokes|paths|links)\b(?! only)",
-        " ",
+    if not re.search(
+        r"\b(?:only|never|not|without|don['’]t)\s+(?:include|including)\b",
         text,
-        flags=re.I,
-    )
+        re.I,
+    ):
+        text = re.sub(
+            r"\b(?:include|including) (?:the |both |all )?(?:(?:solid|dotted|dashed) and )?"
+            r"(?:solid|dashed|dotted) (?:line|arrow|connection|stroke|path|link|connector)s?\b(?! only)",
+            " ",
+            text,
+            flags=re.I,
+        )
     if positive_red(text):
         text = re.sub(r"\bred (arrows?)\b", r"\1", text, flags=re.I)
     return not re.search(

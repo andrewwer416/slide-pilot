@@ -280,6 +280,51 @@ def expectations(groups, rgb):
                     m["score"] -= 0.33
 
 
+def _interior_cell(rgb, earlier, choice, sites):
+    """Keep a repeated outer frame when a nearby cell sits inside it.
+
+    A table printed on a task card can contain boxes much closer to the
+    caption than any wire. Require four visible borders on the enclosing
+    card and several other similarly framed subjects before retaining it.
+    """
+    if earlier["kind"] != "panel" or choice["kind"] != "panel" or choice.get("initial"):
+        return False
+    from . import assign, collective
+
+    outer_box = earlier["box"]
+    cell = choice["box"]
+    word = earlier["source"]["box"]
+    if (
+        area(cell) >= 0.25 * area(outer_box)
+        or not assign.inside(outer_box, cell)
+        or not assign.inside(outer_box, word)
+        or assign.inside(cell, word)
+    ):
+        return False
+    size = np.asarray(dimension(outer_box))
+    if min(size) < 42:
+        return False
+    peers = 0
+    for peer in sites:
+        if peer is earlier:
+            continue
+        if area(cover(peer["box"], outer_box)):
+            return False
+        if (
+            peer["kind"] == "panel"
+            and assign.inside(peer["box"], peer["source"]["box"])
+            and np.max(abs(dimension(peer["box"]) / size - 1)) < 0.14
+        ):
+            peers += 1
+    if peers < max(3, 0.5 * len(sites)):
+        return False
+    strengths = [
+        collective.side(rgb, outer_box, j, at, band=7)[0]
+        for j, at in enumerate(outer_box)
+    ]
+    return min(strengths) > 0.47 and np.mean(strengths) > 0.72
+
+
 def propose(rgb, record, raw):
     selected = record["sites"]
     catalog = sites.proposals(rgb, raw, [s["source"]["box"] for s in selected])
@@ -299,6 +344,7 @@ def propose(rgb, record, raw):
             and printmap.iou(decision["box"], previous["box"]) > 0.65
             or not decision.get("initial")
             and (margin < 0.04 or decision["score"] < 0.71)
+            or _interior_cell(rgb, previous, decision, selected)
         ):
             new.append(dict(previous, margin=margin, abstained=True))
         else:

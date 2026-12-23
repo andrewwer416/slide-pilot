@@ -6,9 +6,11 @@ import numpy as np
 
 from . import (
     anchors,
+    caption_strips,
     checks,
     composite,
     covered,
+    enclosures,
     frames,
     ground,
     ink,
@@ -165,11 +167,13 @@ def inspect(session, page, rgb, layers, photos, question, paths=()):
     kind, subjects, regions = survey.collect(
         session, process.render(page, 1640), question, rgb, regions
     )
+    surfaces = None
     if kind == "diagram" and subjects:
         from . import label_review
 
+        surfaces = enclosures.find(rgb)
         regions, (subjects,) = label_review.review(
-            rgb, layers, regions, [subjects], paths, photos
+            rgb, layers, regions, [subjects], paths, photos, page, outlines=surfaces
         )
     base = dict(kind=kind, observations=subjects)
     if kind in ("table", "chart", "other") and not subjects:
@@ -192,7 +196,6 @@ def inspect(session, page, rgb, layers, photos, question, paths=()):
         block_arrows,
         cards,
         curved,
-        enclosures,
         figures,
         flow,
         frame_reader,
@@ -216,7 +219,8 @@ def inspect(session, page, rgb, layers, photos, question, paths=()):
     solid = None
     native = None
     if not landing.explicit(question) and kind not in ("table", "chart"):
-        surfaces = enclosures.find(rgb)
+        if surfaces is None:
+            surfaces = enclosures.find(rgb)
         additions = roster.repeated_frame(surfaces, names, loose)
         names, loose = roster.add(names, loose, additions)
         color = tinted_paths.named_color(question)
@@ -281,10 +285,23 @@ def inspect(session, page, rgb, layers, photos, question, paths=()):
             drawing = pictographs.resolve(session, rgb, subjects)
             if drawing:
                 return dict(base, **drawing)
+
+    def picture_network():
+        if (
+            kind == "diagram"
+            and not landing.explicit(question)
+            and not tinted_paths.named_color(question)
+        ):
+            from . import picture_strokes
+
+            return picture_strokes.resolve(session, rgb, names, subjects, question)
+
     base.update(lines=names, unplaced=unused)
     if len(names) < 2 or len(names) > 64:
         if solid:
             return dict(base, **solid)
+        if len(names) < 2 and (drawing := picture_network()):
+            return dict(base, **drawing)
         return dict(
             base,
             state="unresolved",
@@ -324,6 +341,7 @@ def inspect(session, page, rgb, layers, photos, question, paths=()):
         owners = landing.boundaries(rgb, pdf, page.number, views, names, False)
         section.review(rgb, proposed)
         ownership.review(rgb, layers, owners, names, proposed, graph=True)
+    caption_strips.verify(names, proposed)
     verified = [r for r in proposed if r["b"] is not None]
     if where == "vector" and any(r.get("stage") == "fine stroke" for r in verified):
         where = "mixed"
@@ -340,6 +358,8 @@ def inspect(session, page, rgb, layers, photos, question, paths=()):
         if solid["inspection"]["convention"] == "panel inscriptions":
             return dict(base, **enriched)
         return dict(base, **dotted.supplement(rgb, enriched))
+    if not rows and (drawing := picture_network()):
+        return dict(base, **drawing)
     pairs = [(names[r["a"]]["text"], names[r["b"]]["text"]) for r in rows]
     if len(verified) < len(proposed):
         base["incomplete"] = True

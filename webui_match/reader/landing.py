@@ -303,6 +303,26 @@ def isolated(rgb, layers, owners, names, rows):
         )
 
 
+def reaches_rim(row, measurement, names):
+    """Is the apparent gap inside a shared surface the shaft already reached?"""
+    from . import caption_strips
+
+    line = names[measurement["label"]]
+    field = line.get("strip")
+    point = measurement.get("contact")
+    if not field or point is None or not labels.contains(field, point):
+        return False
+    path = proof.route(row)
+    if len(path) < 2:
+        return False
+    axis = geometry.ray(path[::-1] if measurement["side"] else path)
+    tip = measurement["tip"]
+    rim = field[1] if axis[1] < 0 else field[3]
+    if abs(tip[1] - rim) > 3 or abs(point[1] - rim) < 5:
+        return False
+    return caption_strips.contact(dict(xy=tip, axis=axis), line, names)
+
+
 def verify(rgb, layers, pdf, pg, names, resources, rows, question, native, circles=()):
     from . import breaks
 
@@ -358,6 +378,9 @@ def verify(rgb, layers, pdf, pg, names, resources, rows, question, native, circl
             broken = m["d"] > 4
         else:
             broken = m.get("open_score", 0) > 0.94 or strict and m["d"] > 47
+            if broken and not strict and reaches_rim(r, m, names):
+                m["reached_rim"] = True
+                continue
         if broken:
             point = m.get("contact")
             if point is None or dist(m["tip"], point) > 200:

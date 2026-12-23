@@ -106,7 +106,7 @@ def decode_library(content):
     return snapshot
 
 
-async def library_revision():
+async def library_revision(identifier=None):
     """Fetch only a version ID on cache hits. Never serve a deleted or enabled library."""
     try:
         from open_webui.internal.db import get_async_db_context
@@ -116,7 +116,7 @@ async def library_revision():
         async with get_async_db_context(None) as session:
             result = await session.execute(
                 select(Function.version_id).where(
-                    Function.id == DATA_ID,
+                    Function.id == (identifier or DATA_ID),
                     Function.type == "filter",
                     Function.is_active.is_(False),
                     Function.is_global.is_(False),

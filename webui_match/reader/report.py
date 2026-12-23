@@ -9,6 +9,7 @@ STATUSES = {
     "single": "Unresolved · one trace",
     "conflict": "Unresolved · competing traces",
     "unconnected": "No complete route",
+    "unlabeled": "Unresolved · no readable caption at the endpoint",
     "ambiguous": "Unresolved",
     "blocked": "Obscured",
 }
@@ -50,16 +51,30 @@ def answer(result):
                 "|---|---|---|---|",
             ]
             contacts = [set() for _ in plan["lines"]]
+            inferred = set()
             for r in plan["rows"]:
                 a, b = r["a"], r["b"]
                 contacts[a].add(b + 1)
                 contacts[b].add(a + 1)
+                if r.get("bridges"):
+                    inferred.update(((a + 1, b + 1), (b + 1, a + 1)))
             for n, (obj, neighbors) in enumerate(zip(plan["lines"], contacts), 1):
                 x, y, u, v = obj["box"]
-                linked = ", ".join(f"P{j}" for j in sorted(neighbors)) or "Unresolved"
+                linked = (
+                    ", ".join(
+                        f"P{j} †" if (n, j) in inferred else f"P{j}"
+                        for j in sorted(neighbors)
+                    )
+                    or "Unresolved"
+                )
                 out.append(
                     f"| P{n} | {(x + u) * 50 / width:.0f}% | {(y + v) * 50 / height:.0f}% | {linked} |"
                 )
+            if inferred:
+                out += [
+                    "",
+                    "† A small picture covers part of this line. Check the inferred section on the original slide.",
+                ]
         return "\n".join(out)
     if not result.get("rows"):
         return "I could not verify a complete assignment on this slide."
@@ -102,6 +117,11 @@ def answer(result):
         out += [
             "",
             "† Part of this connection is inferred. Check the route on the original slide.",
+        ]
+    if any(row.get("shared_parent") for row in result["rows"]):
+        out += [
+            "",
+            "I counted both parents for each shared branch. The dotted marks stop above the portraits. Check the alignment of the marks with the pictures.",
         ]
     if any(v.get("heading") for v in lines):
         out += [

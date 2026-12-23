@@ -8,6 +8,7 @@ import numpy as np
 from . import (
     anchors,
     backend,
+    caption_strips,
     checks,
     composite,
     conflicts,
@@ -100,7 +101,7 @@ def expanded(page, rgb, layers, frames=()):
     return stages
 
 
-def read_labels(session, rgb, layers, regions, groups, paths, frames):
+def read_labels(session, rgb, layers, regions, groups, paths, frames, page=None):
     entries = [
         label_entry for label_entry in regions if label_entry["kind"] == "native"
     ]
@@ -120,7 +121,7 @@ def read_labels(session, rgb, layers, regions, groups, paths, frames):
             )
             for i, (word, scores) in zip(subset, glyphs):
                 lines[i].update(tool=word, confidence=[round(v, 4) for v in scores])
-    lines, groups = label_review.review(rgb, layers, lines, groups, paths, frames)
+    lines, groups = label_review.review(rgb, layers, lines, groups, paths, frames, page)
     lines = spelling.corroborate(lines, [groups])
     selected, remaining, unused = inventory.register(lines, [groups])
     for row in selected + remaining:
@@ -268,7 +269,7 @@ def process(page, question, session):
     observations = backend.collect(session, overview, question)
     regions = labels.discover(rgb, layers, pdf, page.number)
     entries, remaining, unused, observations = read_labels(
-        session, rgb, layers, regions, observations, paths, frames
+        session, rgb, layers, regions, observations, paths, frames, page
     )
     base["observations"] = observations
     if not paths:
@@ -325,6 +326,10 @@ def process(page, question, session):
     lines, detail = roles.infer(terms, rgb, guiding)
     if not lines:
         return complete(state="unresolved", reason="No reliable groups", pairs=[])
+    from . import band_routes
+
+    if raster:
+        lines = band_routes.groups(lines)
     lines, check = focus.review(session, overview, rgb, question, lines, observations)
     base.update(lines=lines, grouping=detail, orientation=check)
     resources = primary.copy()
@@ -346,6 +351,7 @@ def process(page, question, session):
     anchors.caption_frames(rgb, lines, resources)
     choices = decision.decide(resources, lines, circles)
     if raster:
+        caption_strips.settle(lines, resources, choices)
         checks.adjudicate(choices, lines, resources, profiles)
         conflicts.through_marks(choices, lines, resources, profiles)
         conflicts.free_ends(choices, lines, resources)
@@ -411,6 +417,8 @@ def process(page, question, session):
     )
     if not raster and any(r.get("stage") == "fine stroke" for r in evidence):
         base["evidence"] = "mixed"
+    if raster:
+        band_routes.finish(rgb, layers[1], lines, evidence)
     landing.verify(
         rgb,
         layers,
@@ -423,6 +431,8 @@ def process(page, question, session):
         not raster,
         circles,
     )
+    caption_strips.verify(lines, evidence)
+    label_review.check_landings(rgb, lines, evidence)
     if not any(v["b"] is not None for v in evidence):
         return complete(
             state="unresolved", reason="No complete supported routes", pairs=[]

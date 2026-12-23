@@ -15,18 +15,18 @@ import numpy as np
 from . import geometry, proof
 
 
-def samples(row):
+def samples(row, minimum=260):
     path = np.asarray(proof.route(row), np.float64)
     if len(path) < 2:
         return
     distance = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))]
-    if not 260 <= distance[-1] <= 3500:
+    if not minimum <= distance[-1] <= 3500:
         return
     x = np.arange(0, distance[-1])
     return np.column_stack([np.interp(x, distance, col) for col in path.T])
 
 
-def split(c, other, shape):
+def split(c, other, shape, *, compact=False):
     # Ignore small differences in where the two observations end on a
     # destination card. All of the preceding common stem must coincide.
     band = np.zeros(shape, np.uint8)
@@ -38,7 +38,8 @@ def split(c, other, shape):
     if not len(out):
         return
     pos = int(out[-1])
-    if pos >= 72 and len(c) - pos >= max(230, 0.42 * len(c)):
+    required = max(86, 0.2 * len(c)) if compact else max(230, 0.42 * len(c))
+    if pos >= 72 and len(c) - pos >= required:
         return pos
 
 
@@ -220,8 +221,107 @@ def detached(rgb, layers, walk, other):
     return np.vstack([walk[: u - 15], point])
 
 
-def contested(rgb, layers, a, b):
+def resumes(rgb, arm, i, through, j, *, compact=False):
+    """Check a shallow merge where one line stops and resumes past the crossing.
+
+    Fit just the incoming arm. A separate long run on the same axis beyond
+    blank paper, and an uninterrupted crossing stroke, argue against taking
+    the turn. The gap never supplies a link to the far end.
+    """
+    if i < 164 or min(j, len(through) - j) < 80:
+        return False
+    if not compact and (j < 164 or len(through) - j < 160):
+        return False
+    span = min(110, j - 6, len(through) - j - 6)
+    a = arm[max(0, i - (275 if compact else 151)) : i - 8]
+    b = through[j - span : j + span + 1]
+
+    def fit(points):
+        mid = points.mean(axis=0)
+        t = points[-1] - points[0]
+        length = np.linalg.norm(t)
+        if length < 0.90 * len(points):
+            return
+        if compact:
+            # Fit the complete arm before extrapolating across a gap.
+            # A one-pixel offset at a single endpoint would steer the ray.
+            t = (np.arange(len(points)) - (len(points) - 1) / 2) @ (points - mid)
+            length = np.linalg.norm(t)
+            if length < 1:
+                return
+        t /= length
+        n = t[::-1] * [1, -1]
+        if np.percentile(np.abs((points - mid) @ n), 90) > 2.6:
+            return
+        return mid, t
+
+    first = fit(a)
+    last = fit(b)
+    if first is None or last is None:
+        return False
+    u, d = first
+    v, f = last
+    matrix = np.column_stack((d, -f))
+    if abs(np.linalg.det(matrix)) < 0.20:
+        return False
+    x, y = np.linalg.solve(matrix, v - u)
+    cross = u + x * d
+    if max(dist(cross, arm[i]), dist(cross, through[j])) > 41:
+        return False
+    from .section import cross_section
+
+    reach = min(span - 10, 97)
+    contact = cross_section(rgb, [cross - reach * f, cross + reach * f])
+    if contact is None or (contact >= 6).mean() < 0.90:
+        return False
+    end = cross + 264 * d
+    h, w = rgb.shape[:2]
+    if not (12 <= end[0] < w - 12 and 12 <= end[1] < h - 12):
+        return False
+    peaks = cross_section(rgb, [cross - 100 * d, end])
+    if peaks is None or len(peaks) < 170:
+        return False
+    if min((peaks[:44] >= 7).mean(), (peaks[-50:] >= 7).mean()) < 0.9:
+        return False
+    quiet = (peaks[55:-42] < 5).astype(int)
+    return bool(np.max(np.convolve(quiet, np.ones(16), mode="valid")) >= 15)
+
+
+def different_paint(rgb, arm, i, through, j):
+    """Compare the ink on three sides of an unmarked right-angle join.
+
+    A faint and a dark copy of the same line can differ in brightness.
+    Look for opposing colors relative to the local background. Require
+    steady paint on each arm, including past the apparent join.
+    """
+    if min(i, j, len(through) - j) < 86:
+        return False
+
+    def pigment(segment):
+        _, paper, mark = strip(rgb, segment)
+        delta = mark - paper
+        if np.percentile(np.linalg.norm(delta, axis=1), 20) < 50:
+            return
+        hue, jitter = color(delta - delta.mean(axis=1, keepdims=True))
+        if jitter <= 5 and np.linalg.norm(hue) >= 6:
+            return hue
+
+    entering = pigment(arm[i - 76 : i - 15])
+    left = pigment(through[j - 76 : j - 15])
+    right = pigment(through[j + 23 : j + 84])
+    if entering is None or left is None or right is None or dist(left, right) > 5:
+        return False
+    return all(
+        dist(entering, other) >= 16
+        and entering @ other < -0.35 * np.linalg.norm(entering) * np.linalg.norm(other)
+        for other in (left, right)
+    )
+
+
+def contested(rgb, layers, a, b, forks=(False, False)):
     for order, (arm, witness) in enumerate(((a, b), (b, a))):
+        if min(len(arm), len(witness)) < 260:
+            break
         trace = detached(rgb, layers, arm, witness)
         if trace is None:
             continue
@@ -235,6 +335,10 @@ def contested(rgb, layers, a, b):
             )
     p = split(a, b, rgb.shape[:2])
     q = split(b, a, rgb.shape[:2])
+    compact = p is None or q is None
+    if compact and any(forks):
+        p = split(a, b, rgb.shape[:2], compact=True)
+        q = split(b, a, rgb.shape[:2], compact=True)
     if p is None or q is None or dist(a[p], b[q]) > 25:
         return
     if max(geometry.maximum(layers[1], v, 22) for v in (a[p], b[q])) > 90:
@@ -242,9 +346,28 @@ def contested(rgb, layers, a, b):
     for order, (x, u, y, v) in enumerate(((a, p, b, q), (b, q, a, p))):
         if turn(y, v, 66) > 9 or turn(y, v, 36) > 9:
             continue
-        if not 18 < turn(x, u, 66) < 76 or turn(x, u, 36) < 10:
+        # At a shorter shared end only an unmarked turn and a separate
+        # collinear stroke on the far side of blank paper can refute it.
+        if compact and (not forks[order] or turn(x, u, 52) < 22):
             continue
-        finding = contradiction(rgb, x, u, y, v)
+        if resumes(rgb, x, u, y, v, compact=compact):
+            finding = (u, "A separate stroke resumes beyond the unmarked crossing")
+        elif compact:
+            continue
+        elif (
+            forks[order]
+            and 70 <= turn(x, u, 66) <= 105
+            and turn(x, u, 36) > 60
+            and different_paint(rgb, x, u, y, v)
+        ):
+            finding = (
+                u,
+                "The incoming stroke ends at a different colored through-line",
+            )
+        elif 18 < turn(x, u, 66) < 76 and turn(x, u, 36) >= 10:
+            finding = contradiction(rgb, x, u, y, v)
+        else:
+            continue
         if not finding:
             continue
         end, why = finding
@@ -273,13 +396,14 @@ def verify(rgb, layers, rows):
             continue
         for k in (i, j):
             if k not in cache:
-                cache[k] = samples(rows[k])
+                cache[k] = samples(rows[k], minimum=174)
         if cache[i] is None or cache[j] is None:
             continue
         work += 1
         if work > 42:
             return
-        for index, why, stub in contested(rgb, layers, cache[i], cache[j]):
+        forks = (a.get("unmarked_fork"), b.get("unmarked_fork"))
+        for index, why, stub in contested(rgb, layers, cache[i], cache[j], forks):
             k = (i, j)[index]
             r = rows[k]
             if r.get("native") or r.get("junction") or r.get("bridges"):
